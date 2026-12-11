@@ -4,11 +4,14 @@
  * Designed by Santosh Phuyal
  */
 
+const U = (typeof module !== 'undefined' && module.exports)
+    ? require('./utils.js')
+    : (typeof window !== 'undefined' ? window : {});
+
 class SavedRecordsManager {
     constructor() {
         this.savedRecords = [];
         this.customEvents = []; // User-submitted events for improving search
-        this.init();
     }
 
     init() {
@@ -17,22 +20,45 @@ class SavedRecordsManager {
     }
 
     loadFromStorage() {
-        const stored = localStorage.getItem('savedRecords');
-        const customStored = localStorage.getItem('customEvents');
-        
-        if (stored) {
-            this.savedRecords = JSON.parse(stored);
-        }
-        
-        if (customStored) {
-            this.customEvents = JSON.parse(customStored);
+        this.savedRecords = this.readStorageList('savedRecords');
+        this.customEvents = this.readStorageList('customEvents');
+    }
+
+    readStorageList(key) {
+        try {
+            const stored = localStorage.getItem(key);
+            if (!stored) return [];
+            const parsed = JSON.parse(stored);
+            if (!Array.isArray(parsed)) return [];
+            return parsed
+                .filter(item => item && typeof item === 'object')
+                .map(item => this.normalizeRecord(item))
+                .filter(item => item.name);
+        } catch (error) {
+            console.warn('Ignoring corrupt localStorage entry:', key, error);
+            return [];
         }
     }
 
+    normalizeRecord(raw) {
+        const record = U.normalizeEvent(raw, this.generateId());
+        return {
+            ...record,
+            id: U.sanitizeId(record.id) || this.generateId(),
+            organizer: record.organizer || 'N/A',
+            savedAt: raw && raw.savedAt ? String(raw.savedAt) : new Date().toISOString(),
+            notes: raw && raw.notes !== undefined ? String(raw.notes).slice(0, 4000) : ''
+        };
+    }
+
     saveToStorage() {
-        localStorage.setItem('savedRecords', JSON.stringify(this.savedRecords));
-        localStorage.setItem('customEvents', JSON.stringify(this.customEvents));
-        localStorage.setItem('savedRecordsLastUpdate', new Date().toISOString());
+        try {
+            localStorage.setItem('savedRecords', JSON.stringify(this.savedRecords));
+            localStorage.setItem('customEvents', JSON.stringify(this.customEvents));
+            localStorage.setItem('savedRecordsLastUpdate', new Date().toISOString());
+        } catch (error) {
+            this.showToast('Could not save to local storage (storage may be full).', 'warning');
+        }
     }
 
     setupEventListeners() {
@@ -95,7 +121,7 @@ class SavedRecordsManager {
         }
 
         const currentEvents = window.app.getFilteredEvents();
-        
+
         if (currentEvents.length === 0) {
             this.showToast('No events to save. Please search for events first.', 'warning');
             return;
@@ -110,7 +136,7 @@ class SavedRecordsManager {
 
         this.saveToStorage();
         this.renderSavedRecords();
-        
+
         if (newCount > 0) {
             this.showToast(`Saved ${newCount} new events! (${currentEvents.length - newCount} duplicates skipped)`, 'success');
         } else {
@@ -122,35 +148,22 @@ class SavedRecordsManager {
      * Add a single record (checks for duplicates)
      */
     addRecord(event) {
-        // Check for duplicates
-        const exists = this.savedRecords.some(record => 
-            record.name === event.name && record.date === event.date
+        const record = this.normalizeRecord({
+            ...event,
+            savedAt: new Date().toISOString(),
+            notes: ''
+        });
+
+        if (!record.name) return false;
+
+        // Check for duplicates (stable key: name + country)
+        const exists = this.savedRecords.some(existing =>
+            existing.name === record.name && existing.country === record.country
         );
 
         if (exists) {
             return false; // Duplicate, not added
         }
-
-        const record = {
-            id: event.id || this.generateId(),
-            name: event.name,
-            country: event.country,
-            city: event.city,
-            date: event.date,
-            deadline: event.deadline,
-            industry: event.industry,
-            organizer: event.organizer || 'N/A',
-            organizerUrl: event.organizerUrl || '',
-            website: event.website || '',
-            registrationUrl: event.registrationUrl || '',
-            email: event.email || '',
-            phone: event.phone || '',
-            benefits: event.benefits,
-            documents: event.documents || '',
-            description: event.description || '',
-            savedAt: new Date().toISOString(),
-            notes: ''
-        };
 
         this.savedRecords.push(record);
         return true; // Added successfully
@@ -162,7 +175,7 @@ class SavedRecordsManager {
     updateRecord(id, updatedData) {
         const index = this.savedRecords.findIndex(r => r.id === id);
         if (index > -1) {
-            this.savedRecords[index] = { ...this.savedRecords[index], ...updatedData };
+            this.savedRecords[index] = this.normalizeRecord({ ...this.savedRecords[index], ...updatedData });
             this.saveToStorage();
             this.renderSavedRecords();
             this.showToast('Record updated successfully', 'success');
@@ -191,6 +204,9 @@ class SavedRecordsManager {
         const tbody = container.querySelector('tbody');
         if (!tbody) return;
 
+        const esc = U.escapeHtml;
+        const url = U.safeUrl;
+
         if (this.savedRecords.length === 0) {
             tbody.innerHTML = `
                 <tr>
@@ -201,24 +217,23 @@ class SavedRecordsManager {
                 </tr>
             `;
             document.getElementById('savedRecordsCount').textContent = '0';
+            this.updateDeadlineStats();
             return;
         }
 
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const today = U.startOfLocalDay(new Date());
 
         tbody.innerHTML = this.savedRecords.map((record, index) => {
-            const eventDate = new Date(record.date);
-            const deadlineDate = record.deadline ? new Date(record.deadline) : null;
-            const daysUntilEvent = Math.ceil((eventDate - today) / (1000 * 60 * 60 * 24));
-            const daysUntilDeadline = deadlineDate ? Math.ceil((deadlineDate - today) / (1000 * 60 * 60 * 24)) : null;
+            const daysUntilEvent = U.daysUntil(record.date);
+            const daysUntilDeadline = record.deadline ? U.daysUntil(record.deadline) : null;
+            const isPast = daysUntilEvent === null || daysUntilEvent < 0;
 
             // Determine deadline urgency
             let deadlineClass = '';
             let deadlineIcon = '';
             let deadlineText = '';
-            
-            if (deadlineDate) {
+
+            if (record.deadline && daysUntilDeadline !== null) {
                 if (daysUntilDeadline < 0) {
                     deadlineClass = 'text-muted';
                     deadlineIcon = '<i class="bi bi-x-circle"></i>';
@@ -243,34 +258,34 @@ class SavedRecordsManager {
             }
 
             return `
-                <tr class="saved-record-row ${daysUntilEvent < 0 ? 'past-event' : ''}">
+                <tr class="saved-record-row ${isPast ? 'past-event' : ''}">
                     <td>${index + 1}</td>
                     <td>
-                        <strong>${record.name}</strong>
+                        <strong>${esc(record.name)}</strong>
                         <br>
                         <small class="text-muted">
-                            <i class="bi bi-geo-alt"></i> ${record.city}, ${record.country}
+                            <i class="bi bi-geo-alt"></i> ${esc(record.city)}${record.city && record.country ? ', ' : ''}${esc(record.country)}
                         </small>
-                        ${record.industry ? `<br><span class="badge bg-secondary">${record.industry}</span>` : ''}
+                        ${record.industry ? `<br><span class="badge bg-secondary">${esc(record.industry)}</span>` : ''}
                     </td>
                     <td>
-                        ${record.organizer}
-                        ${record.organizerUrl ? `<br><a href="${record.organizerUrl}" target="_blank" class="small"><i class="bi bi-link-45deg"></i> Website</a>` : ''}
+                        ${esc(record.organizer)}
+                        ${url(record.organizerUrl) ? `<br><a href="${esc(url(record.organizerUrl))}" target="_blank" rel="noopener noreferrer" class="small"><i class="bi bi-link-45deg"></i> Website</a>` : ''}
                     </td>
                     <td>
-                        ${record.website ? `<a href="${record.website}" target="_blank" class="btn btn-sm btn-outline-info mb-1"><i class="bi bi-globe"></i> Website</a><br>` : ''}
-                        ${record.registrationUrl ? `<a href="${record.registrationUrl}" target="_blank" class="btn btn-sm btn-outline-primary"><i class="bi bi-pencil-square"></i> Register</a>` : '<span class="text-muted">N/A</span>'}
+                        ${url(record.website) ? `<a href="${esc(url(record.website))}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-info mb-1"><i class="bi bi-globe"></i> Website</a><br>` : ''}
+                        ${url(record.registrationUrl) ? `<a href="${esc(url(record.registrationUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-primary"><i class="bi bi-pencil-square"></i> Register</a>` : '<span class="text-muted">N/A</span>'}
                     </td>
                     <td>
                         <strong>${this.formatDate(record.date)}</strong>
                         <br>
-                        <small class="${daysUntilEvent < 0 ? 'text-muted' : 'text-primary'}">
-                            ${daysUntilEvent < 0 ? 'Past event' : `${daysUntilEvent} days away`}
+                        <small class="${isPast ? 'text-muted' : 'text-primary'}">
+                            ${isPast ? 'Past event' : `${daysUntilEvent} days away`}
                         </small>
                     </td>
                     <td class="${deadlineClass}">
                         ${record.deadline ? `
-                            ${deadlineIcon} 
+                            ${deadlineIcon}
                             <strong>${deadlineText}</strong>
                             <br>
                             <small>${this.formatDate(record.deadline)}</small>
@@ -285,13 +300,13 @@ class SavedRecordsManager {
                     </td>
                     <td>
                         <div class="btn-group-vertical btn-group-sm">
-                            <button class="btn btn-outline-primary" onclick="savedManager.viewDetails('${record.id}')">
+                            <button class="btn btn-outline-primary" onclick="savedManager.viewDetails('${esc(record.id)}')">
                                 <i class="bi bi-eye"></i> View
                             </button>
-                            <button class="btn btn-outline-warning" onclick="savedManager.editNotes('${record.id}')">
+                            <button class="btn btn-outline-warning" onclick="savedManager.editNotes('${esc(record.id)}')">
                                 <i class="bi bi-pencil"></i> Notes
                             </button>
-                            <button class="btn btn-outline-danger" onclick="savedManager.deleteRecord('${record.id}')">
+                            <button class="btn btn-outline-danger" onclick="savedManager.deleteRecord('${esc(record.id)}')">
                                 <i class="bi bi-trash"></i> Delete
                             </button>
                         </div>
@@ -308,22 +323,23 @@ class SavedRecordsManager {
      * Update deadline statistics
      */
     updateDeadlineStats() {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const urgentEl = document.getElementById('urgentDeadlines');
+        const upcomingEl = document.getElementById('upcomingEventsCount');
+        if (!urgentEl || !upcomingEl) return;
 
         const urgent = this.savedRecords.filter(r => {
             if (!r.deadline) return false;
-            const days = Math.ceil((new Date(r.deadline) - today) / (1000 * 60 * 60 * 24));
-            return days >= 0 && days <= 7;
+            const days = U.daysUntil(r.deadline);
+            return days !== null && days >= 0 && days <= 7;
         }).length;
 
         const upcoming = this.savedRecords.filter(r => {
-            const days = Math.ceil((new Date(r.date) - today) / (1000 * 60 * 60 * 24));
-            return days >= 0 && days <= 30;
+            const days = U.daysUntil(r.date);
+            return days !== null && days >= 0 && days <= 30;
         }).length;
 
-        document.getElementById('urgentDeadlines').textContent = urgent;
-        document.getElementById('upcomingEventsCount').textContent = upcoming;
+        urgentEl.textContent = urgent;
+        upcomingEl.textContent = upcoming;
     }
 
     /**
@@ -333,49 +349,53 @@ class SavedRecordsManager {
         const record = this.savedRecords.find(r => r.id === id);
         if (!record) return;
 
+        const esc = U.escapeHtml;
+        const url = U.safeUrl;
+
         const modal = new bootstrap.Modal(document.getElementById('savedRecordDetailsModal'));
         document.getElementById('savedRecordDetailsContent').innerHTML = `
             <div class="row">
                 <div class="col-md-6">
                     <h6><i class="bi bi-calendar-event"></i> Event Information</h6>
-                    <p><strong>Name:</strong> ${record.name}</p>
-                    <p><strong>Location:</strong> ${record.city}, ${record.country}</p>
+                    <p><strong>Name:</strong> ${esc(record.name)}</p>
+                    <p><strong>Location:</strong> ${esc(record.city)}${record.city && record.country ? ', ' : ''}${esc(record.country)}</p>
                     <p><strong>Date:</strong> ${this.formatDate(record.date)}</p>
                     ${record.deadline ? `<p><strong>Deadline:</strong> ${this.formatDate(record.deadline)}</p>` : ''}
-                    ${record.industry ? `<p><strong>Industry:</strong> ${record.industry}</p>` : ''}
+                    ${record.industry ? `<p><strong>Industry:</strong> ${esc(record.industry)}</p>` : ''}
                 </div>
                 <div class="col-md-6">
                     <h6><i class="bi bi-building"></i> Organizer</h6>
-                    <p><strong>${record.organizer}</strong></p>
-                    ${record.organizerUrl ? `<p><a href="${record.organizerUrl}" target="_blank">Organizer Website</a></p>` : ''}
-                    ${record.website ? `<p><a href="${record.website}" target="_blank">Event Website</a></p>` : ''}
-                    ${record.registrationUrl ? `<p><a href="${record.registrationUrl}" target="_blank" class="btn btn-primary btn-sm">Register Now</a></p>` : ''}
+                    <p><strong>${esc(record.organizer)}</strong></p>
+                    ${url(record.organizerUrl) ? `<p><a href="${esc(url(record.organizerUrl))}" target="_blank" rel="noopener noreferrer">Organizer Website</a></p>` : ''}
+                    ${url(record.website) ? `<p><a href="${esc(url(record.website))}" target="_blank" rel="noopener noreferrer">Event Website</a></p>` : ''}
+                    ${url(record.registrationUrl) ? `<p><a href="${esc(url(record.registrationUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Register Now</a></p>` : ''}
                 </div>
                 <div class="col-12 mt-3">
                     <h6><i class="bi bi-gift"></i> Benefits</h6>
                     <p>
                         ${record.benefits.hotel ? '<span class="badge bg-info me-1">Complimentary Hotel</span>' : ''}
                         ${record.benefits.airfare ? '<span class="badge bg-success">Complimentary Airfare</span>' : ''}
+                        ${!record.benefits.hotel && !record.benefits.airfare ? '<span class="text-muted">None recorded</span>' : ''}
                     </p>
                 </div>
                 ${record.description ? `
                     <div class="col-12 mt-3">
                         <h6><i class="bi bi-info-circle"></i> Description</h6>
-                        <p>${record.description}</p>
+                        <p>${esc(record.description)}</p>
                     </div>
                 ` : ''}
                 ${record.documents ? `
                     <div class="col-12 mt-3">
                         <h6><i class="bi bi-file-text"></i> Required Documents</h6>
                         <ul>
-                            ${record.documents.split(',').map(doc => `<li>${doc.trim()}</li>`).join('')}
+                            ${record.documents.split(',').map(doc => `<li>${esc(doc.trim())}</li>`).join('')}
                         </ul>
                     </div>
                 ` : ''}
                 ${record.notes ? `
                     <div class="col-12 mt-3">
                         <h6><i class="bi bi-sticky"></i> Your Notes</h6>
-                        <p class="bg-light p-3 rounded">${record.notes}</p>
+                        <p class="bg-light p-3 rounded">${esc(record.notes)}</p>
                     </div>
                 ` : ''}
                 <div class="col-12 mt-3">
@@ -404,18 +424,18 @@ class SavedRecordsManager {
      */
     sortRecords(sortBy) {
         this.savedRecords.sort((a, b) => {
-            switch(sortBy) {
+            switch (sortBy) {
                 case 'name':
                     return a.name.localeCompare(b.name);
                 case 'date':
-                    return new Date(a.date) - new Date(b.date);
+                    return (U.parseDateLocal(a.date)?.getTime() || 0) - (U.parseDateLocal(b.date)?.getTime() || 0);
                 case 'deadline':
                     if (!a.deadline && !b.deadline) return 0;
                     if (!a.deadline) return 1;
                     if (!b.deadline) return -1;
-                    return new Date(a.deadline) - new Date(b.deadline);
+                    return (U.parseDateLocal(a.deadline)?.getTime() || 0) - (U.parseDateLocal(b.deadline)?.getTime() || 0);
                 case 'organizer':
-                    return a.organizer.localeCompare(b.organizer);
+                    return String(a.organizer).localeCompare(String(b.organizer));
                 default:
                     return 0;
             }
@@ -427,7 +447,9 @@ class SavedRecordsManager {
      * Filter saved records
      */
     filterSavedRecords() {
-        const search = document.getElementById('searchSavedRecords').value.toLowerCase();
+        const searchInput = document.getElementById('searchSavedRecords');
+        if (!searchInput) return;
+        const search = searchInput.value.toLowerCase();
         const rows = document.querySelectorAll('.saved-record-row');
 
         rows.forEach(row => {
@@ -445,7 +467,7 @@ class SavedRecordsManager {
             exportedAt: new Date().toISOString(),
             totalRecords: this.savedRecords.length,
             exportedBy: 'Hosted Buyer Event Finder - Saved Records',
-            version: '2.0.0'
+            version: '2.1.0'
         };
 
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -464,19 +486,14 @@ class SavedRecordsManager {
      */
     exportExcel() {
         const ws_data = [
-            ['SN', 'Event Name', 'Country', 'City', 'Organizer', 'Industry', 'Event Date', 
-             'Registration Deadline', 'Days Until Event', 'Days Until Deadline', 
-             'Hotel', 'Airfare', 'Website', 'Registration URL', 'Email', 'Documents', 'Notes', 'Saved On']
+            ['SN', 'Event Name', 'Country', 'City', 'Organizer', 'Industry', 'Event Date',
+                'Registration Deadline', 'Days Until Event', 'Days Until Deadline',
+                'Hotel', 'Airfare', 'Website', 'Registration URL', 'Email', 'Documents', 'Notes', 'Saved On']
         ];
 
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-
         this.savedRecords.forEach((record, index) => {
-            const eventDate = new Date(record.date);
-            const deadlineDate = record.deadline ? new Date(record.deadline) : null;
-            const daysUntilEvent = Math.ceil((eventDate - today) / (1000 * 60 * 60 * 24));
-            const daysUntilDeadline = deadlineDate ? Math.ceil((deadlineDate - today) / (1000 * 60 * 60 * 24)) : 'N/A';
+            const daysUntilEvent = U.daysUntil(record.date);
+            const daysUntilDeadline = record.deadline ? U.daysUntil(record.deadline) : 'N/A';
 
             ws_data.push([
                 index + 1,
@@ -487,8 +504,8 @@ class SavedRecordsManager {
                 record.industry || 'N/A',
                 record.date,
                 record.deadline || 'N/A',
-                daysUntilEvent,
-                daysUntilDeadline,
+                daysUntilEvent === null ? 'N/A' : daysUntilEvent,
+                daysUntilDeadline === null ? 'N/A' : daysUntilDeadline,
                 record.benefits.hotel ? 'Yes' : 'No',
                 record.benefits.airfare ? 'Yes' : 'No',
                 record.website || 'N/A',
@@ -502,15 +519,15 @@ class SavedRecordsManager {
 
         const wb = XLSX.utils.book_new();
         const ws = XLSX.utils.aoa_to_sheet(ws_data);
-        
+
         // Auto-size columns
         ws['!cols'] = [
-            { wch: 5 }, { wch: 30 }, { wch: 15 }, { wch: 15 }, { wch: 25 }, 
+            { wch: 5 }, { wch: 30 }, { wch: 15 }, { wch: 15 }, { wch: 25 },
             { wch: 15 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 },
-            { wch: 8 }, { wch: 8 }, { wch: 30 }, { wch: 30 }, { wch: 25 }, 
+            { wch: 8 }, { wch: 8 }, { wch: 30 }, { wch: 30 }, { wch: 25 },
             { wch: 40 }, { wch: 30 }, { wch: 20 }
         ];
-        
+
         XLSX.utils.book_append_sheet(wb, ws, 'Saved Records');
 
         XLSX.writeFile(wb, `saved-records-${this.getTimestamp()}.xlsx`);
@@ -523,12 +540,13 @@ class SavedRecordsManager {
     importJSON(e) {
         const file = e.target.files[0];
         if (!file) return;
+        e.target.value = '';
 
         const reader = new FileReader();
         reader.onload = (event) => {
             try {
                 const data = JSON.parse(event.target.result);
-                
+
                 if (!data.savedRecords || !Array.isArray(data.savedRecords)) {
                     throw new Error('Invalid format');
                 }
@@ -536,18 +554,20 @@ class SavedRecordsManager {
                 let newCount = 0;
                 let duplicateCount = 0;
 
-                data.savedRecords.forEach(record => {
+                data.savedRecords.forEach(item => {
+                    const record = this.normalizeRecord(item);
+                    if (!record.name) {
+                        duplicateCount++;
+                        return;
+                    }
+
                     // Check for duplicates
-                    const exists = this.savedRecords.some(r => 
-                        r.name === record.name && r.date === record.date
+                    const exists = this.savedRecords.some(r =>
+                        r.name === record.name && r.country === record.country
                     );
 
                     if (!exists) {
-                        this.savedRecords.push({
-                            ...record,
-                            id: record.id || this.generateId(),
-                            savedAt: record.savedAt || new Date().toISOString()
-                        });
+                        this.savedRecords.push(record);
                         newCount++;
                     } else {
                         duplicateCount++;
@@ -556,9 +576,9 @@ class SavedRecordsManager {
 
                 this.saveToStorage();
                 this.renderSavedRecords();
-                
+
                 this.showToast(
-                    `Imported ${newCount} new records. ${duplicateCount} duplicates skipped.`, 
+                    `Imported ${newCount} new records. ${duplicateCount} duplicates skipped.`,
                     'success'
                 );
             } catch (error) {
@@ -574,6 +594,7 @@ class SavedRecordsManager {
     importExcel(e) {
         const file = e.target.files[0];
         if (!file) return;
+        e.target.value = '';
 
         const reader = new FileReader();
         reader.onload = (event) => {
@@ -587,8 +608,7 @@ class SavedRecordsManager {
                 let duplicateCount = 0;
 
                 jsonData.forEach(row => {
-                    const record = {
-                        id: this.generateId(),
+                    const record = this.normalizeRecord({
                         name: row['Event Name'],
                         country: row['Country'],
                         city: row['City'],
@@ -606,11 +626,16 @@ class SavedRecordsManager {
                         documents: row['Documents'] !== 'N/A' ? row['Documents'] : '',
                         notes: row['Notes'] || '',
                         savedAt: row['Saved On'] || new Date().toISOString()
-                    };
+                    });
+
+                    if (!record.name) {
+                        duplicateCount++;
+                        return;
+                    }
 
                     // Check for duplicates
-                    const exists = this.savedRecords.some(r => 
-                        r.name === record.name && r.date === record.date
+                    const exists = this.savedRecords.some(r =>
+                        r.name === record.name && r.country === record.country
                     );
 
                     if (!exists) {
@@ -623,9 +648,9 @@ class SavedRecordsManager {
 
                 this.saveToStorage();
                 this.renderSavedRecords();
-                
+
                 this.showToast(
-                    `Imported ${newCount} new records. ${duplicateCount} duplicates skipped.`, 
+                    `Imported ${newCount} new records. ${duplicateCount} duplicates skipped.`,
                     'success'
                 );
             } catch (error) {
@@ -639,49 +664,59 @@ class SavedRecordsManager {
      * Submit custom event
      */
     submitCustomEvent() {
+        const value = (elementId) => {
+            const el = document.getElementById(elementId);
+            return el ? el.value.trim() : '';
+        };
+        const checked = (elementId) => {
+            const el = document.getElementById(elementId);
+            return el ? el.checked : false;
+        };
+
         const customEvent = {
-            id: this.generateId(),
-            name: document.getElementById('customEventName').value,
-            organizer: document.getElementById('customEventOrganizer').value,
-            country: document.getElementById('customEventCountry').value,
-            city: document.getElementById('customEventCity').value,
-            date: document.getElementById('customEventDate').value,
-            deadline: document.getElementById('customEventDeadline').value,
-            website: document.getElementById('customEventWebsite').value,
-            registrationUrl: document.getElementById('customEventRegUrl').value,
-            email: document.getElementById('customEventEmail').value,
-            industry: document.getElementById('customEventIndustry').value,
+            name: value('customEventName'),
+            organizer: value('customEventOrganizer'),
+            country: value('customEventCountry'),
+            city: value('customEventCity'),
+            date: value('customEventDate'),
+            deadline: value('customEventDeadline'),
+            website: value('customEventWebsite'),
+            registrationUrl: value('customEventRegUrl'),
+            email: value('customEventEmail'),
+            industry: value('customEventIndustry'),
             benefits: {
-                hotel: document.getElementById('customBenefitHotel').checked,
-                airfare: document.getElementById('customBenefitAirfare').checked
+                hotel: checked('customBenefitHotel'),
+                airfare: checked('customBenefitAirfare')
             },
-            description: document.getElementById('customEventDescription').value,
-            documents: document.getElementById('customEventDocuments').value,
+            description: value('customEventDescription'),
+            documents: value('customEventDocuments'),
             submittedBy: 'User',
             submittedAt: new Date().toISOString()
         };
 
         // Validate required fields
-        if (!customEvent.name || !customEvent.country || !customEvent.city || !customEvent.date) {
-            this.showToast('Please fill all required fields', 'warning');
+        if (!customEvent.name || !customEvent.country || !customEvent.city ||
+            !U.isValidDateString(U.coerceDateString(customEvent.date))) {
+            this.showToast('Please fill all required fields (including a valid date)', 'warning');
             return;
         }
 
         // Add to custom events for future search improvement
-        this.customEvents.push(customEvent);
+        const normalized = this.normalizeRecord(customEvent);
+        this.customEvents.push(normalized);
 
         // Also add to saved records
-        this.addRecord(customEvent);
+        this.addRecord(normalized);
 
         this.saveToStorage();
         this.renderSavedRecords();
 
         // Close modal and reset form
         const modal = bootstrap.Modal.getInstance(document.getElementById('customEventModal'));
-        modal.hide();
+        if (modal) modal.hide();
         document.getElementById('customEventForm').reset();
 
-        this.showToast('Custom event added successfully! It will be considered in future searches.', 'success');
+        this.showToast('Custom event added successfully!', 'success');
     }
 
     /**
@@ -693,7 +728,10 @@ class SavedRecordsManager {
 
     // Utility functions
     generateId() {
-        return 'saved_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+        if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+            return 'saved_' + crypto.randomUUID().replace(/-/g, '').slice(0, 21);
+        }
+        return 'saved_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
     }
 
     getTimestamp() {
@@ -701,12 +739,12 @@ class SavedRecordsManager {
     }
 
     formatDate(dateString) {
-        const date = new Date(dateString);
-        return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+        return U.formatDateLocal(dateString);
     }
 
     formatDateTime(dateString) {
         const date = new Date(dateString);
+        if (isNaN(date.getTime())) return '';
         return date.toLocaleString('en-US', {
             year: 'numeric',
             month: 'short',
@@ -725,10 +763,20 @@ class SavedRecordsManager {
     }
 }
 
-// Initialize on page load
+// Initialize on page load (browser only)
 let savedManager;
-document.addEventListener('DOMContentLoaded', () => {
-    savedManager = new SavedRecordsManager();
-});
+if (typeof document !== 'undefined') {
+    document.addEventListener('DOMContentLoaded', () => {
+        savedManager = new SavedRecordsManager();
+        // NOTE: must also live on `window` - other modules look up window.savedManager.
+        window.savedManager = savedManager;
+        savedManager.init();
+    });
+}
 
-window.SavedRecordsManager = SavedRecordsManager;
+if (typeof window !== 'undefined') {
+    window.SavedRecordsManager = SavedRecordsManager;
+}
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = SavedRecordsManager;
+}

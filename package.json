@@ -1,0 +1,20 @@
+{
+  "name": "hosted-buyer-event-finder",
+  "version": "2.1.0",
+  "description": "Progressive Web App to discover and track hosted buyer events worldwide with complimentary benefits",
+  "private": true,
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "serve": "npx http-server -p 8000 ."
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/santoshphuyala/hostedbuyereventfinder.git"
+  },
+  "author": "Santosh Phuyal",
+  "license": "MIT",
+  "devDependencies": {
+    "vitest": "^2.1.9"
+  }
+}

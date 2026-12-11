@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Logs and OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Editor/IDE
+.vscode/
+.idea/
+
+# Test/coverage output
+coverage/

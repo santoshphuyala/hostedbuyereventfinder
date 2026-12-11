@@ -273,16 +273,25 @@
                     </div>
                 </div>
 
-                <!-- Status Filter -->
-                <div class="mb-3">
-                    <select id="statusFilter" class="form-select">
-                        <option value="">All Status</option>
-                        <option value="interested">Interested</option>
-                        <option value="applied">Applied</option>
-                        <option value="confirmed">Confirmed</option>
-                        <option value="completed">Completed</option>
-                        <option value="rejected">Rejected</option>
-                    </select>
+                <!-- Status + Time Filters -->
+                <div class="row mb-3">
+                    <div class="col-md-6 mb-2">
+                        <select id="statusFilter" class="form-select">
+                            <option value="">All Status</option>
+                            <option value="interested">Interested</option>
+                            <option value="applied">Applied</option>
+                            <option value="confirmed">Confirmed</option>
+                            <option value="completed">Completed</option>
+                            <option value="rejected">Rejected</option>
+                        </select>
+                    </div>
+                    <div class="col-md-6 mb-2">
+                        <select id="myEventsTimeFilter" class="form-select">
+                            <option value="all">All Events (including past)</option>
+                            <option value="upcoming">Upcoming Only</option>
+                            <option value="past">Past Events</option>
+                        </select>
+                    </div>
                 </div>
 
                 <!-- My Events List -->
@@ -852,6 +861,27 @@
     </div>
 </div>
 
+<!-- Weather Forecast Modal -->
+<div class="modal fade" id="weatherModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Weather Forecast</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <h6 id="weatherEventName" class="text-muted mb-3"></h6>
+                <div id="weatherContent">
+                    <!-- Weather loaded dynamically by features.js -->
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- Saved Record Details Modal -->
 <div class="modal fade" id="savedRecordDetailsModal" tabindex="-1">
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
@@ -976,8 +1006,12 @@
     
     <!-- Chart.js for trends -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+    <!-- jsPDF for budget / portfolio PDF export -->
+    <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
     
     <!-- Custom JS -->
+    <script src="utils.js"></script>
     <script src="event-search.js"></script>
     <script src="app.js"></script>
 <!-- Saved Records JS -->
