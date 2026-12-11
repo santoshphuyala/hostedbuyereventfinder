@@ -1,5 +1,9 @@
-// PWA - Hosted Buyer Event Finder v2.0
+// PWA - Hosted Buyer Event Finder v2.1
 // Designed by Santosh Phuyal
+
+const U = (typeof module !== 'undefined' && module.exports)
+    ? require('./utils.js')
+    : (typeof window !== 'undefined' ? window : {});
 
 class HostedBuyerApp {
     constructor() {
@@ -7,7 +11,7 @@ class HostedBuyerApp {
         this.myEvents = [];
         this.currentEventId = null;
         this.currentRegion = 'all';
-        this.searchEngine = new EventSearchEngine();
+        this.searchEngine = null;
         this.filters = {
             search: '',
             benefit: '',
@@ -16,30 +20,31 @@ class HostedBuyerApp {
             sort: 'date-asc',
             status: ''
         };
-        
-        this.init();
     }
 
     init() {
-    this.loadFromStorage();
-    this.setupEventListeners();
-    this.renderEvents();
-    this.updateStats();
-    this.updateRegionCounts();
-    
-    // Auto-load events on first visit
-    if (this.events.length === 0) {
-        setTimeout(() => {
-            this.refreshOnlineEvents(); // ✅ This loads events automatically
-        }, 1000);
+        this.searchEngine = new EventSearchEngine();
+        this.loadFromStorage();
+        this.setupEventListeners();
+        this.renderEvents();
+        this.updateStats();
+        this.updateRegionCounts();
+
+        // Auto-load events on first visit (real online search)
+        if (this.events.length === 0) {
+            setTimeout(() => {
+                this.refreshOnlineEvents();
+            }, 1000);
+        }
     }
-}
 
     // Connection Management
     async checkConnectionStatus() {
-        const isOnline = await this.searchEngine.checkConnection();
+        const isOnline = this.searchEngine ? await this.searchEngine.checkConnection() : navigator.onLine !== false;
         const statusBar = document.getElementById('connectionStatus');
-        
+
+        if (!statusBar) return isOnline;
+
         if (!isOnline) {
             statusBar.classList.remove('d-none', 'online');
             document.getElementById('connectionText').textContent = 'Offline - Showing cached events only';
@@ -48,37 +53,96 @@ class HostedBuyerApp {
             document.getElementById('connectionText').textContent = 'Online';
             setTimeout(() => statusBar.classList.add('d-none'), 3000);
         }
-        
+
         return isOnline;
     }
 
-    // Local Storage Management
+    // Local Storage Management (tolerant of corrupt/partial data)
     loadFromStorage() {
-        const storedEvents = localStorage.getItem('hostedBuyerEvents');
-        const storedMyEvents = localStorage.getItem('myEvents');
-        const lastUpdated = localStorage.getItem('lastUpdated');
-        
-        if (storedEvents) {
-            this.events = JSON.parse(storedEvents);
-        }
-        
-        if (storedMyEvents) {
-            this.myEvents = JSON.parse(storedMyEvents);
-        }
+        this.events = this.readStorageList('hostedBuyerEvents');
+        this.myEvents = this.readStorageList('myEvents');
 
+        const lastUpdated = localStorage.getItem('lastUpdated');
         if (lastUpdated) {
             document.getElementById('lastUpdated').textContent = this.formatDateTime(lastUpdated);
         }
     }
 
+    readStorageList(key) {
+        try {
+            const raw = localStorage.getItem(key);
+            if (!raw) return [];
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) return [];
+            const fallback = () => this.generateId();
+            return parsed
+                .filter(item => item && typeof item === 'object')
+                .map(item => U.normalizeEvent(item, fallback()))
+                .filter(item => item.name);
+        } catch (error) {
+            console.warn('Ignoring corrupt localStorage entry:', key, error);
+            return [];
+        }
+    }
+
     saveToStorage() {
-        localStorage.setItem('hostedBuyerEvents', JSON.stringify(this.events));
-        localStorage.setItem('myEvents', JSON.stringify(this.myEvents));
-        localStorage.setItem('lastUpdated', new Date().toISOString());
+        try {
+            localStorage.setItem('hostedBuyerEvents', JSON.stringify(this.events));
+            localStorage.setItem('myEvents', JSON.stringify(this.myEvents));
+            localStorage.setItem('lastUpdated', new Date().toISOString());
+        } catch (error) {
+            this.showToast('Could not save to local storage (storage may be full).', 'warning');
+        }
         document.getElementById('lastUpdated').textContent = this.formatDateTime(new Date().toISOString());
     }
 
-    // Online Search
+    /** Stable dedupe key: name + country (dates shift between search runs). */
+    eventKey(name, country) {
+        return String(name || '').toLowerCase().trim() + '|' + String(country || '').toLowerCase().trim();
+    }
+
+    /**
+     * Insert or update an event by stable key.
+     * @returns {'added'|'updated'|'skipped'}
+     */
+    upsertEvent(rawEvent) {
+        const event = U.normalizeEvent(rawEvent, this.generateId());
+        if (!event.name) return 'skipped';
+
+        const key = this.eventKey(event.name, event.country);
+        const index = this.events.findIndex(e => this.eventKey(e.name, e.country) === key);
+        if (index === -1) {
+            this.events.push(event);
+            return 'added';
+        }
+        // Keep the stored id/createdAt; refresh mutable fields when the search
+        // returns better information (dates, links, deadlines).
+        const existing = this.events[index];
+        this.events[index] = U.normalizeEvent({
+            ...existing,
+            date: event.date || existing.date,
+            dateEstimated: event.dateEstimated || existing.dateEstimated,
+            deadline: event.deadline || existing.deadline,
+            city: event.city || existing.city,
+            industry: event.industry || existing.industry,
+            organizer: event.organizer || existing.organizer,
+            organizerUrl: event.organizerUrl || existing.organizerUrl,
+            website: event.website || existing.website,
+            registrationUrl: event.registrationUrl || existing.registrationUrl,
+            email: event.email || existing.email,
+            phone: event.phone || existing.phone,
+            documents: event.documents || existing.documents,
+            description: event.description || existing.description,
+            benefits: {
+                hotel: event.benefits.hotel || existing.benefits.hotel,
+                airfare: event.benefits.airfare || existing.benefits.airfare
+            },
+            updatedAt: new Date().toISOString()
+        }, existing.id);
+        return 'updated';
+    }
+
+    // Online Search (real online sources - see event-search.js)
     async refreshOnlineEvents() {
         const btn = document.getElementById('refreshOnlineBtn');
         const icon = document.getElementById('refreshIcon');
@@ -93,30 +157,24 @@ class HostedBuyerApp {
         }
 
         // Start loading
-        btn.disabled = true;
-        icon.classList.add('rotating');
-        text.textContent = 'Searching...';
-        loading.classList.remove('d-none');
+        if (btn) btn.disabled = true;
+        if (icon) icon.classList.add('rotating');
+        if (text) text.textContent = 'Searching...';
+        if (loading) loading.classList.remove('d-none');
 
         try {
             const newEvents = await this.searchEngine.searchEvents({
                 region: this.currentRegion,
-                timeout: parseInt(localStorage.getItem('searchTimeout') || 30) * 1000
+                timeout: parseInt(localStorage.getItem('searchTimeout') || 30, 10) * 1000
             });
 
-            // Enrich and add new events
+            let added = 0;
+            let updated = 0;
             for (const event of newEvents) {
                 const enriched = await this.searchEngine.enrichEventData(event);
-                
-                // Check if event already exists
-                const exists = this.events.some(e => 
-                    e.name.toLowerCase() === enriched.name.toLowerCase() && 
-                    e.date === enriched.date
-                );
-
-                if (!exists) {
-                    this.events.push(enriched);
-                }
+                const result = this.upsertEvent(enriched);
+                if (result === 'added') added++;
+                if (result === 'updated') updated++;
             }
 
             // Remove past events
@@ -125,32 +183,33 @@ class HostedBuyerApp {
             this.saveToStorage();
             this.renderEvents();
             this.updateRegionCounts();
-            
-            document.getElementById('onlineEventCount').textContent = `${newEvents.length} new events found`;
-            this.showToast(`Found ${newEvents.length} new events online!`, 'success');
+
+            const summary = `${newEvents.length} events found online - ${added} new added${updated ? `, ${updated} updated` : ''}`;
+            const onlineCount = document.getElementById('onlineEventCount');
+            if (onlineCount) onlineCount.textContent = summary;
+            this.showToast(summary, added > 0 ? 'success' : 'info');
 
         } catch (error) {
             console.error('Search error:', error);
             this.showToast(error.message || 'Failed to search online. Showing cached events.', 'warning');
         } finally {
-            btn.disabled = false;
-            icon.classList.remove('rotating');
-            text.textContent = 'Search Online';
-            loading.classList.add('d-none');
+            if (btn) btn.disabled = false;
+            if (icon) icon.classList.remove('rotating');
+            if (text) text.textContent = 'Search Online';
+            if (loading) loading.classList.add('d-none');
         }
     }
 
-    // Remove past events
+    // Remove past events (and date-less ones)
     removePastEvents() {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        
+        const today = U.startOfLocalDay(new Date());
+
         const beforeCount = this.events.length;
         this.events = this.events.filter(event => {
-            const eventDate = new Date(event.date);
-            return eventDate >= today;
+            const eventDate = U.parseDateLocal(event.date);
+            return eventDate && eventDate >= today;
         });
-        
+
         const removed = beforeCount - this.events.length;
         if (removed > 0) {
             this.saveToStorage();
@@ -166,7 +225,7 @@ class HostedBuyerApp {
             link.addEventListener('click', (e) => {
                 e.preventDefault();
                 this.switchTab(link.dataset.tab);
-                
+
                 document.querySelectorAll('.nav-link[data-tab]').forEach(l => l.classList.remove('active'));
                 link.classList.add('active');
             });
@@ -177,10 +236,10 @@ class HostedBuyerApp {
             link.addEventListener('click', (e) => {
                 e.preventDefault();
                 this.currentRegion = link.dataset.region;
-                
+
                 document.querySelectorAll('.regional-tabs .nav-link').forEach(l => l.classList.remove('active'));
                 link.classList.add('active');
-                
+
                 this.renderEvents();
             });
         });
@@ -193,12 +252,17 @@ class HostedBuyerApp {
         document.getElementById('searchInput').addEventListener('keyup', (e) => {
             if (e.key === 'Enter') this.applyFilters();
         });
-        
+
         document.getElementById('benefitFilter').addEventListener('change', () => this.applyFilters());
         document.getElementById('dateFilter').addEventListener('change', () => this.applyFilters());
         document.getElementById('industryFilter').addEventListener('change', () => this.applyFilters());
         document.getElementById('sortFilter').addEventListener('change', () => this.applyFilters());
         document.getElementById('statusFilter').addEventListener('change', () => this.renderMyEvents());
+
+        const timeFilter = document.getElementById('myEventsTimeFilter');
+        if (timeFilter) {
+            timeFilter.addEventListener('change', () => this.renderMyEvents());
+        }
 
         // Quick Filters
         document.querySelectorAll('.quick-filter').forEach(btn => {
@@ -249,11 +313,11 @@ class HostedBuyerApp {
         btn.disabled = true;
 
         const isOnline = await this.checkConnectionStatus();
-        
+
         setTimeout(() => {
             btn.innerHTML = originalText;
             btn.disabled = false;
-            
+
             if (isOnline) {
                 this.showToast('Connection successful! You are online.', 'success');
             } else {
@@ -267,28 +331,37 @@ class HostedBuyerApp {
         document.querySelectorAll('.tab-content').forEach(tab => {
             tab.classList.remove('active');
         });
-        
+
         const targetTab = document.getElementById(`${tabName}-tab`);
         if (targetTab) {
             targetTab.classList.add('active');
-            
+
             if (tabName === 'my-events') {
                 this.renderMyEvents();
                 this.updateStats();
             } else if (tabName === 'ai-insights') {
                 this.generateInsights();
+                if (window.featuresManager) {
+                    window.featuresManager.renderAIRecommendations();
+                }
             } else if (tabName === 'settings') {
                 this.updateSettingsUI();
+            } else if (tabName === 'saved-records') {
+                if (window.savedManager) {
+                    window.savedManager.renderSavedRecords();
+                }
             }
         }
     }
 
     updateSettingsUI() {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        
+        const today = U.startOfLocalDay(new Date());
+
         const totalEvents = this.events.length;
-        const upcomingEvents = this.events.filter(e => new Date(e.date) >= today).length;
+        const upcomingEvents = this.events.filter(e => {
+            const d = U.parseDateLocal(e.date);
+            return d && d >= today;
+        }).length;
         const pastEvents = totalEvents - upcomingEvents;
 
         document.getElementById('totalEvents').textContent = totalEvents;
@@ -311,13 +384,12 @@ class HostedBuyerApp {
         };
 
         const southAsiaCountries = ['Nepal', 'Bangladesh', 'Sri Lanka', 'Pakistan', 'Bhutan', 'Maldives', 'Afghanistan'];
-        
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+
+        const today = U.startOfLocalDay(new Date());
 
         this.events.forEach(event => {
-            // Only count future events
-            if (new Date(event.date) < today) return;
+            const eventDate = U.parseDateLocal(event.date);
+            if (!eventDate || eventDate < today) return;
 
             counts.all++;
 
@@ -340,34 +412,6 @@ class HostedBuyerApp {
         });
     }
 
-switchTab(tabName) {
-    document.querySelectorAll('.tab-content').forEach(tab => {
-        tab.classList.remove('active');
-    });
-    
-    const targetTab = document.getElementById(`${tabName}-tab`);
-    if (targetTab) {
-        targetTab.classList.add('active');
-        
-        if (tabName === 'my-events') {
-            this.renderMyEvents();
-            this.updateStats();
-        } else if (tabName === 'ai-insights') {
-            this.generateInsights();
-            // NEW: Render AI recommendations
-            if (window.featuresManager) {
-                window.featuresManager.renderAIRecommendations();
-            }
-        } else if (tabName === 'settings') {
-            this.updateSettingsUI();
-        } else if (tabName === 'saved-records') {
-            // Render saved records
-            if (window.savedManager) {
-                window.savedManager.renderSavedRecords();
-            }
-        }
-    }
-}
     // Filter Functions
     applyFilters() {
         this.filters.search = document.getElementById('searchInput').value.toLowerCase();
@@ -375,12 +419,12 @@ switchTab(tabName) {
         this.filters.date = document.getElementById('dateFilter').value;
         this.filters.industry = document.getElementById('industryFilter').value;
         this.filters.sort = document.getElementById('sortFilter').value;
-        
+
         this.renderEvents();
     }
 
     applyQuickFilter(filterType) {
-        switch(filterType) {
+        switch (filterType) {
             case 'premium':
                 document.getElementById('benefitFilter').value = 'both';
                 break;
@@ -400,7 +444,7 @@ switchTab(tabName) {
         document.getElementById('dateFilter').value = 'all';
         document.getElementById('industryFilter').value = '';
         document.getElementById('sortFilter').value = 'date-asc';
-        
+
         this.filters = {
             search: '',
             benefit: '',
@@ -408,27 +452,23 @@ switchTab(tabName) {
             industry: '',
             sort: 'date-asc'
         };
-        
+
         this.renderEvents();
     }
 
     // Filter and Sort Events
     getFilteredEvents() {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const today = U.startOfLocalDay(new Date());
 
         let filtered = this.events.filter(event => {
-            // Always filter out past events
-            const eventDate = new Date(event.date);
-            if (eventDate < today) return false;
-            
-            return true;
+            const eventDate = U.parseDateLocal(event.date);
+            return eventDate && eventDate >= today;
         });
 
         // Region filter
         if (this.currentRegion !== 'all') {
             const southAsiaCountries = ['Nepal', 'Bangladesh', 'Sri Lanka', 'Pakistan', 'Bhutan', 'Maldives', 'Afghanistan'];
-            
+
             filtered = filtered.filter(event => {
                 if (this.currentRegion === 'india') {
                     return event.country === 'India';
@@ -437,9 +477,9 @@ switchTab(tabName) {
                 } else if (this.currentRegion === 'south-asia') {
                     return southAsiaCountries.includes(event.country);
                 } else if (this.currentRegion === 'rest-world') {
-                    return event.country !== 'India' && 
-                           event.country !== 'China' && 
-                           !southAsiaCountries.includes(event.country);
+                    return event.country !== 'India' &&
+                        event.country !== 'China' &&
+                        !southAsiaCountries.includes(event.country);
                 }
                 return true;
             });
@@ -447,7 +487,7 @@ switchTab(tabName) {
 
         // Search filter
         if (this.filters.search) {
-            filtered = filtered.filter(event => 
+            filtered = filtered.filter(event =>
                 event.name.toLowerCase().includes(this.filters.search) ||
                 event.country.toLowerCase().includes(this.filters.search) ||
                 event.city.toLowerCase().includes(this.filters.search) ||
@@ -481,33 +521,34 @@ switchTab(tabName) {
                 '1year': 12,
                 '2years': 24
             };
-            
+
             const months = ranges[this.filters.date];
             const futureDate = new Date();
             futureDate.setMonth(futureDate.getMonth() + months);
-            
+
             filtered = filtered.filter(event => {
-                const eventDate = new Date(event.date);
-                return eventDate <= futureDate;
+                const eventDate = U.parseDateLocal(event.date);
+                return eventDate && eventDate <= futureDate;
             });
         }
 
         // Sort
         filtered.sort((a, b) => {
-            switch(this.filters.sort) {
+            switch (this.filters.sort) {
                 case 'date-asc':
-                    return new Date(a.date) - new Date(b.date);
+                    return U.parseDateLocal(a.date) - U.parseDateLocal(b.date);
                 case 'date-desc':
-                    return new Date(b.date) - new Date(a.date);
-                case 'priority':
+                    return U.parseDateLocal(b.date) - U.parseDateLocal(a.date);
+                case 'priority': {
                     const aPriority = (a.benefits.hotel && a.benefits.airfare) ? 1 : 0;
                     const bPriority = (b.benefits.hotel && b.benefits.airfare) ? 1 : 0;
                     return bPriority - aPriority;
+                }
                 case 'deadline':
                     if (!a.deadline && !b.deadline) return 0;
                     if (!a.deadline) return 1;
                     if (!b.deadline) return -1;
-                    return new Date(a.deadline) - new Date(b.deadline);
+                    return U.parseDateLocal(a.deadline) - U.parseDateLocal(b.deadline);
                 case 'name':
                     return a.name.localeCompare(b.name);
                 default:
@@ -523,7 +564,7 @@ switchTab(tabName) {
         const filtered = this.getFilteredEvents();
         const container = document.getElementById('eventsGrid');
         document.getElementById('eventCount').textContent = filtered.length;
-        
+
         const regionLabels = {
             'all': '',
             'india': '(India)',
@@ -571,46 +612,53 @@ switchTab(tabName) {
     createEventCard(event) {
         const isPremium = event.benefits.hotel && event.benefits.airfare;
         const isInterested = this.myEvents.some(e => e.id === event.id);
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const eventDate = new Date(event.date);
-        const daysUntil = Math.ceil((eventDate - today) / (1000 * 60 * 60 * 24));
-        
+        const today = U.startOfLocalDay(new Date());
+        const daysUntilEvent = U.daysUntil(event.date);
+        const esc = U.escapeHtml;
+        const url = U.safeUrl;
+
+        const sourceBadge = event.source === 'sample'
+            ? '<span class="badge bg-secondary ms-1">Sample</span>'
+            : (event.source === 'online' ? '<span class="badge bg-success ms-1">Online</span>' : '');
+
+        const dateNote = event.dateEstimated
+            ? '<small class="text-muted">Date estimated - check organizer page</small>'
+            : (daysUntilEvent > 0 ? `<small>${daysUntilEvent} days away</small>` : '<small>Today</small>');
+
         // Check deadline urgency
         let deadlineClass = '';
         let deadlineText = '';
         if (event.deadline) {
-            const deadlineDate = new Date(event.deadline);
-            const daysToDeadline = Math.ceil((deadlineDate - today) / (1000 * 60 * 60 * 24));
-            if (daysToDeadline <= 7 && daysToDeadline > 0) {
+            const daysToDeadline = U.daysUntil(event.deadline);
+            if (daysToDeadline !== null && daysToDeadline <= 7 && daysToDeadline > 0) {
                 deadlineClass = 'urgent';
                 deadlineText = `⚠️ Only ${daysToDeadline} days to apply!`;
             }
         }
-        
+
         return `
             <div class="col-md-6 col-lg-4">
                 <div class="event-card">
                     <div class="event-card-header">
                         ${isPremium ? '<div class="priority-badge"><i class="bi bi-star-fill"></i> Premium</div>' : ''}
-                        <h5 class="mb-1">${event.name}</h5>
-                        <p class="mb-0"><i class="bi bi-geo-alt-fill"></i> ${event.city}, ${event.country}</p>
+                        <h5 class="mb-1">${esc(event.name)}${sourceBadge}</h5>
+                        <p class="mb-0"><i class="bi bi-geo-alt-fill"></i> ${esc(event.city)}${event.city && event.country ? ', ' : ''}${esc(event.country)}</p>
                     </div>
                     <div class="event-card-body">
                         <div class="mb-2">
                             ${event.benefits.hotel ? '<span class="benefit-badge benefit-hotel"><i class="bi bi-building"></i> Hotel</span>' : ''}
                             ${event.benefits.airfare ? '<span class="benefit-badge benefit-airfare"><i class="bi bi-airplane"></i> Airfare</span>' : ''}
                         </div>
-                        
-                        ${event.industry ? `<p class="mb-1"><strong>Industry:</strong> ${event.industry}</p>` : ''}
-                        ${event.organizer ? `<p class="mb-1"><small><i class="bi bi-building"></i> ${event.organizer}</small></p>` : ''}
-                        
+
+                        ${event.industry ? `<p class="mb-1"><strong>Industry:</strong> ${esc(event.industry)}</p>` : ''}
+                        ${event.organizer ? `<p class="mb-1"><small><i class="bi bi-building"></i> ${esc(event.organizer)}</small></p>` : ''}
+
                         <div class="event-date ${deadlineClass}">
                             <i class="bi bi-calendar-event"></i> ${this.formatDate(event.date)}
                             <br>
-                            <small>${daysUntil > 0 ? `${daysUntil} days away` : 'Today'}</small>
+                            ${dateNote}
                         </div>
-                        
+
                         ${event.deadline ? `
                             <p class="mb-1 mt-2 ${deadlineClass ? 'text-danger fw-bold' : 'text-warning'}">
                                 <i class="bi bi-clock"></i> <strong>Deadline:</strong> ${this.formatDate(event.deadline)}
@@ -618,66 +666,58 @@ switchTab(tabName) {
                             </p>
                         ` : ''}
 
-                        ${event.registrationUrl || event.website || event.organizerUrl ? `
+                        ${url(event.registrationUrl) || url(event.website) || url(event.organizerUrl) ? `
                             <div class="event-links">
-                                ${event.registrationUrl ? `<a href="${event.registrationUrl}" target="_blank" class="btn btn-sm btn-outline-primary"><i class="bi bi-pencil-square"></i> Register</a>` : ''}
-                                ${event.website ? `<a href="${event.website}" target="_blank" class="btn btn-sm btn-outline-info"><i class="bi bi-link-45deg"></i> Website</a>` : ''}
-                                ${event.organizerUrl ? `<a href="${event.organizerUrl}" target="_blank" class="btn btn-sm btn-outline-secondary"><i class="bi bi-building"></i> Organizer</a>` : ''}
+                                ${url(event.registrationUrl) ? `<a href="${esc(url(event.registrationUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-primary"><i class="bi bi-pencil-square"></i> Register</a>` : ''}
+                                ${url(event.website) ? `<a href="${esc(url(event.website))}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-info"><i class="bi bi-link-45deg"></i> Website</a>` : ''}
+                                ${url(event.organizerUrl) ? `<a href="${esc(url(event.organizerUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-secondary"><i class="bi bi-building"></i> Organizer</a>` : ''}
                             </div>
                         ` : ''}
-                        
+
                         <div class="event-actions">
-                            <button class="btn btn-sm btn-primary view-details-btn" data-event-id="${event.id}">
+                            <button class="btn btn-sm btn-primary view-details-btn" data-event-id="${esc(event.id)}">
                                 <i class="bi bi-eye"></i> Details
                             </button>
-                            <button class="btn btn-sm ${isInterested ? 'btn-success' : 'btn-outline-warning'} mark-interested-btn" 
-                                    data-event-id="${event.id}">
-                                <i class="bi ${isInterested ? 'bi-check-circle-fill' : 'bi-star'}"></i> 
+                            <button class="btn btn-sm ${isInterested ? 'btn-success' : 'btn-outline-warning'} mark-interested-btn"
+                                    data-event-id="${esc(event.id)}">
+                                <i class="bi ${isInterested ? 'bi-check-circle-fill' : 'bi-star'}"></i>
                                 ${isInterested ? 'Interested' : 'Mark'}
                             </button>
+                        </div>
+
+                        <div class="dropdown mt-2">
+                            <button class="btn btn-sm btn-secondary dropdown-toggle w-100" type="button"
+                                    data-bs-toggle="dropdown">
+                                Quick Actions
+                            </button>
+                            <ul class="dropdown-menu">
+                                <li><a class="dropdown-item export-calendar-btn" href="#" data-event-id="${esc(event.id)}">
+                                    <i class="bi bi-calendar-plus"></i> Add to Calendar
+                                </a></li>
+                                <li><a class="dropdown-item" href="#" onclick="featuresManager.openDocumentChecklist('${esc(event.id)}')">
+                                    <i class="bi bi-clipboard-check"></i> Document Checklist
+                                </a></li>
+                                <li><a class="dropdown-item" href="#" onclick="featuresManager.checkVisaRequirements('${esc(event.id)}')">
+                                    <i class="bi bi-passport"></i> Check Visa
+                                </a></li>
+                                <li><a class="dropdown-item" href="#" onclick="featuresManager.openBudgetCalculator('${esc(event.id)}')">
+                                    <i class="bi bi-calculator"></i> Budget Calculator
+                                </a></li>
+                                <li><a class="dropdown-item" href="#" onclick="featuresManager.showWeather('${esc(event.id)}')">
+                                    <i class="bi bi-cloud-sun"></i> Weather Forecast
+                                </a></li>
+                                <li><hr class="dropdown-divider"></li>
+                                <li><a class="dropdown-item" href="#" onclick="featuresManager.openROITracker('${esc(event.id)}')">
+                                    <i class="bi bi-graph-up"></i> ROI Tracker
+                                </a></li>
+                                <li><a class="dropdown-item" href="#" onclick="featuresManager.openEventPortfolio('${esc(event.id)}')">
+                                    <i class="bi bi-images"></i> Event Portfolio
+                                </a></li>
+                            </ul>
                         </div>
                     </div>
                 </div>
             </div>
-		<div class="event-actions">
-    <button class="btn btn-sm btn-primary view-details-btn" data-event-id="${event.id}">
-        <i class="bi bi-eye"></i> Details
-    </button>
-    <button class="btn btn-sm ${isInterested ? 'btn-success' : 'btn-outline-warning'} mark-interested-btn" 
-            data-event-id="${event.id}">
-        <i class="bi ${isInterested ? 'bi-check-circle-fill' : 'bi-star'}"></i> 
-        ${isInterested ? 'Interested' : 'Mark'}
-    </button>
-</div>
-
-<!-- NEW: Quick Actions Dropdown -->
-<div class="dropdown mt-2">
-    <button class="btn btn-sm btn-secondary dropdown-toggle w-100" type="button" 
-            data-bs-toggle="dropdown">
-        Quick Actions
-    </button>
-    <ul class="dropdown-menu">
-        <li><a class="dropdown-item export-calendar-btn" href="#" data-event-id="${event.id}">
-            <i class="bi bi-calendar-plus"></i> Add to Calendar
-        </a></li>
-        <li><a class="dropdown-item" href="#" onclick="featuresManager.openDocumentChecklist('${event.id}')">
-            <i class="bi bi-clipboard-check"></i> Document Checklist
-        </a></li>
-        <li><a class="dropdown-item" href="#" onclick="featuresManager.checkVisaRequirements('${event.id}')">
-            <i class="bi bi-passport"></i> Check Visa
-        </a></li>
-        <li><a class="dropdown-item" href="#" onclick="featuresManager.openBudgetCalculator('${event.id}')">
-            <i class="bi bi-calculator"></i> Budget Calculator
-        </a></li>
-        <li><hr class="dropdown-divider"></li>
-        <li><a class="dropdown-item" href="#" onclick="featuresManager.openROITracker('${event.id}')">
-            <i class="bi bi-graph-up"></i> ROI Tracker
-        </a></li>
-        <li><a class="dropdown-item" href="#" onclick="featuresManager.openEventPortfolio('${event.id}')">
-            <i class="bi bi-images"></i> Event Portfolio
-        </a></li>
-    </ul>
-</div>
         `;
     }
 
@@ -688,19 +728,22 @@ switchTab(tabName) {
 
         this.currentEventId = eventId;
         document.getElementById('detailEventName').textContent = event.name;
-        
+
         const myEvent = this.myEvents.find(e => e.id === eventId);
         const status = myEvent ? myEvent.status : 'Not interested';
-        
+        const esc = U.escapeHtml;
+        const url = U.safeUrl;
+        const mailto = U.safeMailto;
+
         document.getElementById('eventDetailsContent').innerHTML = `
             <div class="row">
                 <div class="col-md-6">
                     <h6><i class="bi bi-geo-alt-fill"></i> Location</h6>
-                    <p>${event.city}, ${event.country}</p>
+                    <p>${esc(event.city)}${event.city && event.country ? ', ' : ''}${esc(event.country)}</p>
                 </div>
                 <div class="col-md-6">
                     <h6><i class="bi bi-calendar-event"></i> Event Date</h6>
-                    <p>${this.formatDate(event.date)}</p>
+                    <p>${this.formatDate(event.date)}${event.dateEstimated ? ' <small class="text-muted">(estimated)</small>' : ''}</p>
                 </div>
                 ${event.deadline ? `
                     <div class="col-md-6">
@@ -711,13 +754,13 @@ switchTab(tabName) {
                 ${event.industry ? `
                     <div class="col-md-6">
                         <h6><i class="bi bi-briefcase"></i> Industry</h6>
-                        <p>${event.industry}</p>
+                        <p>${esc(event.industry)}</p>
                     </div>
                 ` : ''}
                 ${event.organizer ? `
                     <div class="col-md-6">
                         <h6><i class="bi bi-building"></i> Organizer</h6>
-                        <p>${event.organizer}</p>
+                        <p>${esc(event.organizer)}</p>
                     </div>
                 ` : ''}
                 <div class="col-12">
@@ -725,12 +768,13 @@ switchTab(tabName) {
                     <p>
                         ${event.benefits.hotel ? '<span class="badge bg-info me-1"><i class="bi bi-building"></i> Complimentary Hotel</span>' : ''}
                         ${event.benefits.airfare ? '<span class="badge bg-success"><i class="bi bi-airplane"></i> Complimentary Airfare</span>' : ''}
+                        ${!event.benefits.hotel && !event.benefits.airfare ? '<span class="text-muted">No complimentary benefits recorded</span>' : ''}
                     </p>
                 </div>
                 ${event.description ? `
                     <div class="col-12">
                         <h6><i class="bi bi-info-circle"></i> Description</h6>
-                        <p>${event.description}</p>
+                        <p>${esc(event.description)}</p>
                     </div>
                 ` : ''}
                 ${event.documents ? `
@@ -738,7 +782,7 @@ switchTab(tabName) {
                         <h6><i class="bi bi-file-text"></i> Required Documents</h6>
                         <div class="document-list">
                             <ul>
-                                ${event.documents.split(',').map(doc => `<li>${doc.trim()}</li>`).join('')}
+                                ${event.documents.split(',').map(doc => `<li>${esc(doc.trim())}</li>`).join('')}
                             </ul>
                         </div>
                     </div>
@@ -746,26 +790,27 @@ switchTab(tabName) {
                 <div class="col-12">
                     <h6><i class="bi bi-link-45deg"></i> Links</h6>
                     <div class="d-flex gap-2 flex-wrap">
-                        ${event.registrationUrl ? `<a href="${event.registrationUrl}" target="_blank" class="btn btn-sm btn-primary"><i class="bi bi-pencil-square"></i> Registration</a>` : ''}
-                        ${event.website ? `<a href="${event.website}" target="_blank" class="btn btn-sm btn-info"><i class="bi bi-globe"></i> Event Website</a>` : ''}
-                        ${event.organizerUrl ? `<a href="${event.organizerUrl}" target="_blank" class="btn btn-sm btn-secondary"><i class="bi bi-building"></i> Organizer Website</a>` : ''}
+                        ${url(event.registrationUrl) ? `<a href="${esc(url(event.registrationUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary"><i class="bi bi-pencil-square"></i> Registration</a>` : ''}
+                        ${url(event.website) ? `<a href="${esc(url(event.website))}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-info"><i class="bi bi-globe"></i> Event Website</a>` : ''}
+                        ${url(event.organizerUrl) ? `<a href="${esc(url(event.organizerUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-secondary"><i class="bi bi-building"></i> Organizer Website</a>` : ''}
+                        ${!url(event.registrationUrl) && !url(event.website) && !url(event.organizerUrl) ? '<span class="text-muted">No links recorded</span>' : ''}
                     </div>
                 </div>
                 ${event.email ? `
                     <div class="col-md-6 mt-3">
                         <h6><i class="bi bi-envelope"></i> Contact Email</h6>
-                        <p><a href="mailto:${event.email}">${event.email}</a></p>
+                        <p>${mailto(event.email) ? `<a href="${esc(mailto(event.email))}">${esc(event.email)}</a>` : esc(event.email)}</p>
                     </div>
                 ` : ''}
                 ${event.phone ? `
                     <div class="col-md-6 mt-3">
                         <h6><i class="bi bi-telephone"></i> Contact Phone</h6>
-                        <p><a href="tel:${event.phone}">${event.phone}</a></p>
+                        <p>${esc(event.phone)}</p>
                     </div>
                 ` : ''}
                 <div class="col-12 mt-3">
                     <h6><i class="bi bi-flag"></i> Status</h6>
-                    <p><span class="badge bg-${this.getStatusColor(status)}">${status}</span></p>
+                    <p><span class="badge bg-${this.getStatusColor(status)}">${esc(status)}</span></p>
                 </div>
             </div>
         `;
@@ -792,16 +837,16 @@ switchTab(tabName) {
         if (!event) return;
 
         const existingIndex = this.myEvents.findIndex(e => e.id === eventId);
-        
+
         if (existingIndex > -1) {
             this.myEvents.splice(existingIndex, 1);
             this.showToast('Removed from interested events', 'info');
         } else {
-            this.myEvents.push({
+            this.myEvents.push(U.normalizeEvent({
                 ...event,
                 status: 'interested',
                 addedDate: new Date().toISOString()
-            });
+            }, this.generateId()));
             this.showToast('Added to interested events!', 'success');
         }
 
@@ -810,16 +855,34 @@ switchTab(tabName) {
         this.updateStats();
     }
 
-    // My Events
+    // My Events (past events stay visible so history/Completed records persist)
     renderMyEvents() {
         const container = document.getElementById('myEventsList');
         const statusFilter = document.getElementById('statusFilter').value;
-        
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const timeFilterEl = document.getElementById('myEventsTimeFilter');
+        const timeFilter = timeFilterEl ? timeFilterEl.value : 'all';
 
-        let filtered = this.myEvents.filter(e => new Date(e.date) >= today);
-        
+        const today = U.startOfLocalDay(new Date());
+
+        let filtered = this.myEvents.slice();
+        if (timeFilter === 'upcoming') {
+            filtered = filtered.filter(e => {
+                const d = U.parseDateLocal(e.date);
+                return d && d >= today;
+            });
+        } else if (timeFilter === 'past') {
+            filtered = filtered.filter(e => {
+                const d = U.parseDateLocal(e.date);
+                return !d || d < today;
+            });
+        }
+
+        filtered.sort((a, b) => {
+            const da = U.parseDateLocal(a.date);
+            const db = U.parseDateLocal(b.date);
+            return (da ? da.getTime() : 0) - (db ? db.getTime() : 0);
+        });
+
         if (statusFilter) {
             filtered = filtered.filter(e => e.status === statusFilter);
         }
@@ -828,19 +891,24 @@ switchTab(tabName) {
             container.innerHTML = `
                 <div class="empty-state">
                     <i class="bi bi-bookmark-x"></i>
-                    <h4>No Interested Events</h4>
-                    <p>Mark events as interested from the Discover tab</p>
+                    <h4>${this.myEvents.length === 0 ? 'No Interested Events' : 'No Events Match the Current Filters'}</h4>
+                    <p>${this.myEvents.length === 0 ? 'Mark events as interested from the Discover tab' : 'Try changing the status or time filter'}</p>
                 </div>
             `;
             return;
         }
 
-        container.innerHTML = filtered.map(event => `
-            <div class="my-event-item status-${event.status}">
+        const esc = U.escapeHtml;
+
+        container.innerHTML = filtered.map(event => {
+            const eventDate = U.parseDateLocal(event.date);
+            const isPast = !eventDate || eventDate < today;
+            return `
+            <div class="my-event-item status-${esc(event.status)} ${isPast ? 'past-event' : ''}">
                 <div class="row align-items-center">
                     <div class="col-md-8">
-                        <h5>${event.name}</h5>
-                        <p class="mb-1"><i class="bi bi-geo-alt"></i> ${event.city}, ${event.country}</p>
+                        <h5>${esc(event.name)} ${isPast ? '<span class="badge bg-secondary">Past</span>' : ''}</h5>
+                        <p class="mb-1"><i class="bi bi-geo-alt"></i> ${esc(event.city)}${event.city && event.country ? ', ' : ''}${esc(event.country)}</p>
                         <p class="mb-1"><i class="bi bi-calendar"></i> ${this.formatDate(event.date)}</p>
                         ${event.deadline ? `<p class="mb-1"><i class="bi bi-clock text-danger"></i> Deadline: ${this.formatDate(event.deadline)}</p>` : ''}
                         <div class="mt-2">
@@ -849,23 +917,24 @@ switchTab(tabName) {
                         </div>
                     </div>
                     <div class="col-md-4">
-                        <select class="form-select status-select mb-2" data-event-id="${event.id}">
+                        <select class="form-select status-select mb-2" data-event-id="${esc(event.id)}">
                             <option value="interested" ${event.status === 'interested' ? 'selected' : ''}>Interested</option>
                             <option value="applied" ${event.status === 'applied' ? 'selected' : ''}>Applied</option>
                             <option value="confirmed" ${event.status === 'confirmed' ? 'selected' : ''}>Confirmed</option>
                             <option value="completed" ${event.status === 'completed' ? 'selected' : ''}>Completed</option>
                             <option value="rejected" ${event.status === 'rejected' ? 'selected' : ''}>Rejected</option>
                         </select>
-                        <button class="btn btn-sm btn-primary w-100 mb-2" onclick="app.showEventDetails('${event.id}')">
+                        <button class="btn btn-sm btn-primary w-100 mb-2" onclick="app.showEventDetails('${esc(event.id)}')">
                             <i class="bi bi-eye"></i> View Details
                         </button>
-                        <button class="btn btn-sm btn-danger w-100" onclick="app.removeFromInterested('${event.id}')">
+                        <button class="btn btn-sm btn-danger w-100" onclick="app.removeFromInterested('${esc(event.id)}')">
                             <i class="bi bi-trash"></i> Remove
                         </button>
                     </div>
                 </div>
             </div>
-        `).join('');
+        `;
+        }).join('');
 
         document.querySelectorAll('.status-select').forEach(select => {
             select.addEventListener('change', (e) => {
@@ -899,52 +968,61 @@ switchTab(tabName) {
         }
     }
 
+    // Stats count every tracked event (including past/completed ones),
+    // otherwise "Completed" could never be non-zero.
     updateStats() {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        
-        const futureEvents = this.myEvents.filter(e => new Date(e.date) >= today);
-        
-        document.getElementById('interestedCount').textContent = 
-            futureEvents.filter(e => e.status === 'interested').length;
-        document.getElementById('appliedCount').textContent = 
-            futureEvents.filter(e => e.status === 'applied').length;
-        document.getElementById('confirmedCount').textContent = 
-            futureEvents.filter(e => e.status === 'confirmed').length;
-        document.getElementById('completedCount').textContent = 
-            futureEvents.filter(e => e.status === 'completed').length;
+        const countStatus = (status) => this.myEvents.filter(e => e.status === status).length;
+
+        document.getElementById('interestedCount').textContent = countStatus('interested');
+        document.getElementById('appliedCount').textContent = countStatus('applied');
+        document.getElementById('confirmedCount').textContent = countStatus('confirmed');
+        document.getElementById('completedCount').textContent = countStatus('completed');
     }
 
     // CRUD Operations
     saveEvent() {
-        const id = document.getElementById('eventId').value;
-        const eventData = {
-            id: id || this.generateId(),
-            name: document.getElementById('eventName').value,
-            country: document.getElementById('eventCountry').value,
-            city: document.getElementById('eventCity').value,
-            date: document.getElementById('eventDate').value,
-            deadline: document.getElementById('eventDeadline').value,
-            industry: document.getElementById('eventIndustry').value,
+        const id = U.sanitizeId(document.getElementById('eventId').value);
+        const value = (elementId) => document.getElementById(elementId).value.trim();
+
+        const name = value('eventName');
+        const country = value('eventCountry');
+        const city = value('eventCity');
+        const date = U.coerceDateString(value('eventDate'));
+        const deadline = U.coerceDateString(value('eventDeadline'));
+
+        if (!name || !country || !city || !date) {
+            this.showToast('Please fill in the event name, country, city and a valid date.', 'warning');
+            return;
+        }
+
+        const existing = id ? this.events.find(e => e.id === id) : null;
+        const eventData = U.normalizeEvent({
+            id: existing ? existing.id : '',
+            name,
+            country,
+            city,
+            date,
+            deadline,
+            industry: value('eventIndustry'),
             benefits: {
                 hotel: document.getElementById('benefitHotel').checked,
                 airfare: document.getElementById('benefitAirfare').checked
             },
-            organizer: document.getElementById('eventOrganizer').value,
-            organizerUrl: document.getElementById('eventOrganizerUrl').value,
-            website: document.getElementById('eventWebsite').value,
-            registrationUrl: document.getElementById('eventRegistrationUrl').value,
-            email: document.getElementById('eventEmail').value,
-            phone: document.getElementById('eventPhone').value,
-            documents: document.getElementById('eventDocuments').value,
-            description: document.getElementById('eventDescription').value,
-            createdAt: id ? this.events.find(e => e.id === id).createdAt : new Date().toISOString(),
+            organizer: value('eventOrganizer'),
+            organizerUrl: value('eventOrganizerUrl'),
+            website: value('eventWebsite'),
+            registrationUrl: value('eventRegistrationUrl'),
+            email: value('eventEmail'),
+            phone: value('eventPhone'),
+            documents: value('eventDocuments'),
+            description: value('eventDescription'),
+            createdAt: existing ? existing.createdAt : new Date().toISOString(),
             updatedAt: new Date().toISOString(),
-            source: 'manual'
-        };
+            source: existing ? existing.source : 'manual'
+        }, this.generateId());
 
-        if (id) {
-            const index = this.events.findIndex(e => e.id === id);
+        if (existing) {
+            const index = this.events.findIndex(e => e.id === existing.id);
             this.events[index] = eventData;
             this.showToast('Event updated successfully!', 'success');
         } else {
@@ -955,9 +1033,9 @@ switchTab(tabName) {
         this.saveToStorage();
         this.renderEvents();
         this.updateRegionCounts();
-        
+
         const modal = bootstrap.Modal.getInstance(document.getElementById('addEventModal'));
-        modal.hide();
+        if (modal) modal.hide();
         this.resetEventForm();
     }
 
@@ -1003,22 +1081,26 @@ switchTab(tabName) {
         document.getElementById('eventId').value = '';
     }
 
-    // AI Insights (keeping existing code)
+    // AI Insights
     generateInsights() {
         const container = document.getElementById('insightsContainer');
         const recsContainer = document.getElementById('recommendationsContainer');
-        
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        
-        const upcomingEvents = this.events.filter(e => new Date(e.date) >= today);
+
+        const today = U.startOfLocalDay(new Date());
+
+        const upcomingEvents = this.events.filter(e => {
+            const d = U.parseDateLocal(e.date);
+            return d && d >= today;
+        });
         const totalEvents = upcomingEvents.length;
         const premiumEvents = upcomingEvents.filter(e => e.benefits.hotel && e.benefits.airfare).length;
         const indiaEvents = upcomingEvents.filter(e => e.country === 'India').length;
-        
-        const countries = [...new Set(upcomingEvents.map(e => e.country))];
+
+        const countries = [...new Set(upcomingEvents.map(e => e.country).filter(Boolean))];
+        const esc = U.escapeHtml;
+
         const topCountry = this.getTopCountry();
-        
+
         const avgEventsPerMonth = this.getAvgEventsPerMonth();
 
         container.innerHTML = `
@@ -1033,7 +1115,7 @@ switchTab(tabName) {
                 <div class="insight-card" style="background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);">
                     <h5><i class="bi bi-star-fill"></i> Premium Events</h5>
                     <div class="insight-value">${premiumEvents}</div>
-                    <p class="mb-0">${totalEvents > 0 ? Math.round(premiumEvents/totalEvents*100) : 0}% offer both benefits</p>
+                    <p class="mb-0">${totalEvents > 0 ? Math.round(premiumEvents / totalEvents * 100) : 0}% offer both benefits</p>
                 </div>
             </div>
             <div class="col-md-4">
@@ -1046,7 +1128,7 @@ switchTab(tabName) {
             <div class="col-md-4">
                 <div class="insight-card" style="background: linear-gradient(135deg, #43e97b 0%, #38f9d7 100%);">
                     <h5><i class="bi bi-graph-up"></i> Top Country</h5>
-                    <div class="insight-value" style="font-size: 1.5rem;">${topCountry.name}</div>
+                    <div class="insight-value" style="font-size: 1.5rem;">${esc(topCountry.name)}</div>
                     <p class="mb-0">${topCountry.count} events</p>
                 </div>
             </div>
@@ -1070,9 +1152,9 @@ switchTab(tabName) {
         recsContainer.innerHTML = recommendations.map(rec => `
             <div class="col-md-6">
                 <div class="recommendation-card">
-                    <h6><i class="bi bi-lightbulb-fill text-warning"></i> ${rec.title}</h6>
-                    <p class="mb-2">${rec.description}</p>
-                    <span class="badge bg-primary">${rec.category}</span>
+                    <h6><i class="bi bi-lightbulb-fill text-warning"></i> ${esc(rec.title)}</h6>
+                    <p class="mb-2">${esc(rec.description)}</p>
+                    <span class="badge bg-primary">${esc(rec.category)}</span>
                 </div>
             </div>
         `).join('');
@@ -1081,16 +1163,18 @@ switchTab(tabName) {
     }
 
     getTopCountry() {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        
-        const upcomingEvents = this.events.filter(e => new Date(e.date) >= today);
+        const today = U.startOfLocalDay(new Date());
+
+        const upcomingEvents = this.events.filter(e => {
+            const d = U.parseDateLocal(e.date);
+            return d && d >= today;
+        });
         const countryCount = {};
-        
+
         upcomingEvents.forEach(e => {
             countryCount[e.country] = (countryCount[e.country] || 0) + 1;
         });
-        
+
         let topCountry = { name: 'N/A', count: 0 };
         for (const [country, count] of Object.entries(countryCount)) {
             if (count > topCountry.count) {
@@ -1101,34 +1185,38 @@ switchTab(tabName) {
     }
 
     getAvgEventsPerMonth() {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        
-        const upcomingEvents = this.events.filter(e => new Date(e.date) >= today);
-        
+        const today = U.startOfLocalDay(new Date());
+
+        const upcomingEvents = this.events.filter(e => {
+            const d = U.parseDateLocal(e.date);
+            return d && d >= today;
+        });
+
         if (upcomingEvents.length === 0) return 0;
-        
-        const dates = upcomingEvents.map(e => new Date(e.date));
-        const minDate = today;
-        const maxDate = new Date(Math.max(...dates));
-        
-        const months = (maxDate.getFullYear() - minDate.getFullYear()) * 12 + 
-                       (maxDate.getMonth() - minDate.getMonth()) + 1;
-        
+
+        const dates = upcomingEvents.map(e => U.parseDateLocal(e.date)).filter(Boolean);
+        if (dates.length === 0) return 0;
+        const maxDate = new Date(Math.max(...dates.map(d => d.getTime())));
+
+        const months = (maxDate.getFullYear() - today.getFullYear()) * 12 +
+            (maxDate.getMonth() - today.getMonth()) + 1;
+
         return upcomingEvents.length / (months || 1);
     }
 
     getRecommendations() {
         const recs = [];
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        
-        const upcomingEvents = this.events.filter(e => new Date(e.date) >= today);
-        
-        const premiumEvents = upcomingEvents.filter(e => 
+        const today = U.startOfLocalDay(new Date());
+
+        const upcomingEvents = this.events.filter(e => {
+            const d = U.parseDateLocal(e.date);
+            return d && d >= today;
+        });
+
+        const premiumEvents = upcomingEvents.filter(e =>
             e.benefits.hotel && e.benefits.airfare
         );
-        
+
         if (premiumEvents.length > 0) {
             recs.push({
                 title: 'Premium Opportunities Available',
@@ -1139,8 +1227,8 @@ switchTab(tabName) {
 
         const urgentEvents = upcomingEvents.filter(e => {
             if (!e.deadline) return false;
-            const daysUntil = (new Date(e.deadline) - today) / (1000 * 60 * 60 * 24);
-            return daysUntil > 0 && daysUntil <= 30;
+            const daysUntil = U.daysUntil(e.deadline);
+            return daysUntil !== null && daysUntil > 0 && daysUntil <= 30;
         });
 
         if (urgentEvents.length > 0) {
@@ -1161,7 +1249,7 @@ switchTab(tabName) {
             });
         }
 
-        const countries = [...new Set(upcomingEvents.map(e => e.country))];
+        const countries = [...new Set(upcomingEvents.map(e => e.country).filter(Boolean))];
         if (countries.length > 5) {
             recs.push({
                 title: 'Global Reach',
@@ -1183,16 +1271,18 @@ switchTab(tabName) {
 
     generateTrendsChart() {
         const ctx = document.getElementById('trendsChart');
-        if (!ctx) return;
+        if (!ctx || typeof Chart === 'undefined') return;
 
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        
-        const upcomingEvents = this.events.filter(e => new Date(e.date) >= today);
+        const today = U.startOfLocalDay(new Date());
+
+        const upcomingEvents = this.events.filter(e => {
+            const d = U.parseDateLocal(e.date);
+            return d && d >= today;
+        });
 
         const monthCounts = {};
         upcomingEvents.forEach(event => {
-            const date = new Date(event.date);
+            const date = U.parseDateLocal(event.date);
             const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
             monthCounts[key] = (monthCounts[key] || 0) + 1;
         });
@@ -1252,7 +1342,7 @@ switchTab(tabName) {
             events: this.events,
             myEvents: this.myEvents,
             exportedAt: new Date().toISOString(),
-            version: '2.0.0',
+            version: '2.1.0',
             exportedBy: 'Santosh Phuyal - Hosted Buyer Event Finder'
         };
 
@@ -1269,8 +1359,8 @@ switchTab(tabName) {
 
     exportExcel() {
         const ws_data = [
-            ['Event Name', 'Country', 'City', 'Date', 'Deadline', 'Industry', 'Organizer', 'Hotel', 'Airfare', 
-             'Website', 'Registration Link', 'Email', 'Phone', 'Documents', 'Status']
+            ['Event Name', 'Country', 'City', 'Date', 'Deadline', 'Industry', 'Organizer', 'Hotel', 'Airfare',
+                'Website', 'Registration Link', 'Email', 'Phone', 'Documents', 'Status']
         ];
 
         this.events.forEach(event => {
@@ -1296,49 +1386,75 @@ switchTab(tabName) {
 
         const wb = XLSX.utils.book_new();
         const ws = XLSX.utils.aoa_to_sheet(ws_data);
-        
+
         // Auto-size columns
         const max_width = ws_data.reduce((w, r) => Math.max(w, r.length), 10);
         ws['!cols'] = Array(max_width).fill({ wch: 15 });
-        
+
         XLSX.utils.book_append_sheet(wb, ws, 'Events');
 
         XLSX.writeFile(wb, `hosted-buyer-events-${this.getTimestamp()}.xlsx`);
         this.showToast('Data exported as Excel', 'success');
     }
 
+    /** JSON import: validates the shape and MERGES (never replaces silently). */
     importJSON(e) {
         const file = e.target.files[0];
         if (!file) return;
+        e.target.value = '';
 
         const reader = new FileReader();
         reader.onload = (event) => {
             try {
                 const data = JSON.parse(event.target.result);
-                
-                if (data.events) {
-                    this.events = data.events;
-                    this.removePastEvents();
+
+                let added = 0;
+                let updated = 0;
+                let skipped = 0;
+
+                if (data.events !== undefined) {
+                    if (!Array.isArray(data.events)) throw new Error('Invalid format: "events" must be an array');
+                    data.events.forEach(item => {
+                        const result = this.upsertEvent(item);
+                        if (result === 'added') added++;
+                        else if (result === 'updated') updated++;
+                        else skipped++;
+                    });
                 }
-                if (data.myEvents) {
-                    this.myEvents = data.myEvents;
+
+                if (data.myEvents !== undefined) {
+                    if (!Array.isArray(data.myEvents)) throw new Error('Invalid format: "myEvents" must be an array');
+                    data.myEvents.forEach(item => {
+                        const normalized = U.normalizeEvent(item, this.generateId());
+                        if (!normalized.name) { skipped++; return; }
+                        const index = this.myEvents.findIndex(m => m.id === normalized.id);
+                        if (index > -1) this.myEvents[index] = normalized;
+                        else this.myEvents.push(normalized);
+                    });
                 }
-                
+
+                if (data.events === undefined && data.myEvents === undefined) {
+                    throw new Error('Invalid format: no "events" or "myEvents" array found');
+                }
+
+                this.removePastEvents();
                 this.saveToStorage();
                 this.renderEvents();
                 this.updateStats();
                 this.updateRegionCounts();
-                this.showToast('Data imported successfully!', 'success');
+                this.showToast(`Import complete: ${added} added, ${updated} updated${skipped ? `, ${skipped} skipped` : ''}`, 'success');
             } catch (error) {
-                this.showToast('Error importing JSON file', 'danger');
+                this.showToast('Error importing JSON file: ' + error.message, 'danger');
             }
         };
         reader.readAsText(file);
     }
 
+    /** Excel import: normalizes rows and skips duplicates instead of piling them up. */
     importExcel(e) {
         const file = e.target.files[0];
         if (!file) return;
+        e.target.value = '';
 
         const reader = new FileReader();
         reader.onload = (event) => {
@@ -1348,9 +1464,12 @@ switchTab(tabName) {
                 const worksheet = workbook.Sheets[workbook.SheetNames[0]];
                 const jsonData = XLSX.utils.sheet_to_json(worksheet);
 
+                let added = 0;
+                let updated = 0;
+                let skipped = 0;
+
                 jsonData.forEach(row => {
-                    const event = {
-                        id: this.generateId(),
+                    const result = this.upsertEvent({
                         name: row['Event Name'],
                         country: row['Country'],
                         city: row['City'],
@@ -1367,21 +1486,20 @@ switchTab(tabName) {
                         email: row['Email'] || '',
                         phone: row['Phone'] || '',
                         documents: row['Documents'] || '',
-                        createdAt: new Date().toISOString(),
-                        updatedAt: new Date().toISOString(),
                         source: 'import'
-                    };
-
-                    this.events.push(event);
+                    });
+                    if (result === 'added') added++;
+                    else if (result === 'updated') updated++;
+                    else skipped++;
                 });
 
                 this.removePastEvents();
                 this.saveToStorage();
                 this.renderEvents();
                 this.updateRegionCounts();
-                this.showToast('Excel data imported successfully!', 'success');
+                this.showToast(`Excel import complete: ${added} added, ${updated} updated${skipped ? `, ${skipped} skipped` : ''}`, 'success');
             } catch (error) {
-                this.showToast('Error importing Excel file', 'danger');
+                this.showToast('Error importing Excel file: ' + error.message, 'danger');
             }
         };
         reader.readAsArrayBuffer(file);
@@ -1410,15 +1528,37 @@ switchTab(tabName) {
         }
     }
 
+    /** Loads the built-in, clearly-labelled sample dataset (not a fake online search). */
     loadSampleData() {
-        if (confirm('This will add sample events to your database. Continue?')) {
-            this.refreshOnlineEvents(); // This will load the sample data
+        if (!confirm('Add the built-in sample dataset to your events? Sample records are labelled "Sample" and are illustrative only.')) {
+            return;
         }
+
+        const samples = (typeof getSampleEvents === 'function') ? getSampleEvents() : [];
+        let added = 0;
+        samples.forEach(sample => {
+            const enriched = {
+                ...sample,
+                id: this.generateId(),
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            };
+            if (this.upsertEvent(enriched) === 'added') added++;
+        });
+
+        this.removePastEvents();
+        this.saveToStorage();
+        this.renderEvents();
+        this.updateRegionCounts();
+        this.showToast(`Sample data loaded: ${added} new sample events added (labelled "Sample").`, 'success');
     }
 
     // Utility Functions
     generateId() {
-        return 'event_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+        if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+            return 'event_' + crypto.randomUUID().replace(/-/g, '').slice(0, 21);
+        }
+        return 'event_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
     }
 
     getTimestamp() {
@@ -1427,13 +1567,12 @@ switchTab(tabName) {
     }
 
     formatDate(dateString) {
-        const date = new Date(dateString);
-        const options = { year: 'numeric', month: 'short', day: 'numeric' };
-        return date.toLocaleDateString('en-US', options);
+        return U.formatDateLocal(dateString);
     }
 
     formatDateTime(dateString) {
         const date = new Date(dateString);
+        if (isNaN(date.getTime())) return '';
         return date.toLocaleString('en-US', {
             year: 'numeric',
             month: 'short',
@@ -1467,7 +1606,7 @@ switchTab(tabName) {
         toast.innerHTML = `
             <div class="d-flex align-items-center">
                 <i class="bi bi-${type === 'success' ? 'check-circle' : type === 'danger' ? 'x-circle' : 'info-circle'} me-2"></i>
-                <div>${message}</div>
+                <div>${U.escapeHtml(message)}</div>
             </div>
         `;
 
@@ -1479,18 +1618,25 @@ switchTab(tabName) {
     }
 }
 
-// Initialize App
+// Initialize App (browser only)
 let app;
-document.addEventListener('DOMContentLoaded', () => {
-    app = new HostedBuyerApp();
-    window.app = app; // ✅ Make it globally accessible
-});
+if (typeof document !== 'undefined') {
+    document.addEventListener('DOMContentLoaded', () => {
+        app = new HostedBuyerApp();
+        window.app = app;
+        app.init();
+    });
 
-// Handle offline/online status
-window.addEventListener('online', () => {
-    app.checkConnectionStatus();
-});
+    // Handle offline/online status
+    window.addEventListener('online', () => {
+        if (app) app.checkConnectionStatus();
+    });
 
-window.addEventListener('offline', () => {
-    app.checkConnectionStatus();
-});
+    window.addEventListener('offline', () => {
+        if (app) app.checkConnectionStatus();
+    });
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = HostedBuyerApp;
+}

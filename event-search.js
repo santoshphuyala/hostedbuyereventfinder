@@ -1,41 +1,113 @@
 /**
- * Event Search Engine - Enhanced with FUTURE dates
- * Designed by Santosh Phuyal
+ * Event Search Engine - REAL online search for hosted buyer events.
+ *
+ * Sources (all keyless and CORS-enabled, so they work from a static PWA):
+ *   1. Wikipedia / MediaWiki API  - discovers real trade fairs and hosted buyer
+ *      programs, with page extracts and links to the real event pages.
+ *   2. Wikidata                  - enriches results with structured country,
+ *      location and event-date claims.
+ *   3. DuckDuckGo Instant Answer - supplementary discovery (best effort).
+ *
+ * The engine never fabricates events. When a date cannot be determined from
+ * real data it estimates the next occurrence of the event's stated month and
+ * flags it with `dateEstimated: true`. Clearly-labelled SAMPLE data for
+ * offline demos lives separately in getSampleEvents().
  */
+
+const U = (typeof module !== 'undefined' && module.exports)
+    ? require('./utils.js')
+    : (typeof window !== 'undefined' ? window : {});
+
+const WIKIPEDIA_API = 'https://en.wikipedia.org/w/api.php';
+const WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
+const DDG_API = 'https://api.duckduckgo.com/';
+
+const MONTHS = {
+    january: 0, february: 1, march: 2, april: 3, may: 4, june: 5,
+    july: 6, august: 7, september: 8, october: 9, november: 10, december: 11
+};
+const MONTH_PATTERN = '(January|February|March|April|May|June|July|August|September|October|November|December)';
+const KNOWN_COUNTRIES = [
+    'India', 'China', 'Nepal', 'Bangladesh', 'Sri Lanka', 'Pakistan', 'Bhutan',
+    'Maldives', 'Afghanistan', 'USA', 'United States', 'United Kingdom', 'UK',
+    'Germany', 'France', 'Spain', 'Italy', 'UAE', 'United Arab Emirates',
+    'Singapore', 'Thailand', 'Japan', 'Malaysia', 'South Korea', 'Australia',
+    'Canada', 'Netherlands', 'Poland', 'Turkey', 'Saudi Arabia', 'Qatar',
+    'Oman', 'South Africa', 'Brazil', 'Mexico', 'Indonesia', 'Vietnam',
+    'Philippines', 'Hong Kong', 'Taiwan', 'Russia', 'Switzerland', 'Austria',
+    'Belgium', 'Sweden', 'Norway', 'Denmark', 'Finland', 'Portugal', 'Greece',
+    'Egypt', 'Kenya', 'Israel', 'Jordan', 'Bahrain', 'Kuwait', 'New Zealand',
+    'Ireland', 'Czech Republic', 'Hungary', 'Romania', 'Ukraine', 'Chile',
+    'Argentina', 'Colombia', 'Peru', 'Morocco', 'Tunisia', 'Myanmar', 'Cambodia',
+    'Laos', 'Mongolia', 'Kazakhstan', 'Uzbekistan', 'Azerbaijan', 'Georgia',
+    'Cyprus', 'Malta', 'Croatia', 'Serbia', 'Bulgaria', 'Slovakia', 'Slovenia',
+    'Lithuania', 'Latvia', 'Estonia', 'Belarus', 'Luxembourg', 'Iceland',
+    'United States of America', 'Republic of Korea', 'People\'s Republic of China'
+];
+
+const REGION_QUERIES = {
+    'india': [
+        'hosted buyer programme India trade fair',
+        'India international trade fair hosted buyer',
+        'FIEO hosted buyer event',
+        'ITPO trade fair international buyers',
+        'CII FICCI hosted buyer summit India'
+    ],
+    'china': [
+        'Canton Fair hosted buyer programme',
+        'China trade fair hosted buyer',
+        'ITB China hosted buyer',
+        'China import export fair international buyers',
+        'China hi-tech fair buyer programme'
+    ],
+    'south-asia': [
+        'Nepal travel mart hosted buyer',
+        'Sri Lanka tourism hosted buyer event',
+        'Bangladesh trade fair international buyers',
+        'South Asia hosted buyer travel mart',
+        'Pakistan India Bhutan Maldives trade fair buyer programme'
+    ],
+    'rest-world': [
+        'hosted buyer programme travel trade show',
+        'IMEX hosted buyer programme',
+        'WTM London hosted buyer',
+        'ITB Berlin hosted buyer programme',
+        'Arabian Travel Market hosted buyers',
+        'FITUR hosted buyer programme',
+        'global hosted buyer exhibition travel'
+    ],
+    'all': [
+        'hosted buyer programme travel trade show',
+        'hosted buyer trade fair international buyers',
+        'travel trade exhibition hosted buyer benefits',
+        'world hosted buyer event hotel airfare'
+    ]
+};
 
 class EventSearchEngine {
     constructor() {
         this.searchSources = {
-            india: [
-                'FIEO (Federation of Indian Export Organisations)',
-                'Ministry of Commerce and Industry',
-                'Indian Embassies & High Commissions',
-                'ITPO (India Trade Promotion Organisation)',
-                'CII (Confederation of Indian Industry)',
-                'FICCI',
-                'ASSOCHAM'
-            ],
-            international: [
-                'Government Trade Agencies',
-                'National Tourism Boards',
-                'Chambers of Commerce',
-                'Industry Federations'
-            ]
+            online: ['Wikipedia', 'Wikidata', 'DuckDuckGo Instant Answer'],
+            sample: ['Built-in sample dataset (clearly labelled, for offline demos)']
         };
     }
 
+    /** Connectivity check against a same-origin asset (works on any host/path). */
     async checkConnection() {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
         try {
-            const response = await fetch('https://www.google.com/favicon.ico', {
-                mode: 'no-cors',
-                cache: 'no-store'
-            });
-            return true;
+            const response = await fetch('manifest.json', { cache: 'no-store', method: 'GET' });
+            return !!response.ok;
         } catch (error) {
             return false;
         }
     }
 
+    /**
+     * Search online for hosted buyer events.
+     * @returns {Promise<Array>} normalized event objects with real links.
+     * @throws when offline or when every online source fails.
+     */
     async searchEvents(options = {}) {
         const {
             region = 'all',
@@ -43,573 +115,511 @@ class EventSearchEngine {
         } = options;
 
         const isOnline = await this.checkConnection();
-        
         if (!isOnline) {
             throw new Error('No internet connection available');
         }
 
-        try {
-            const knownEvents = await this.searchComprehensiveDatabase(region, timeout);
-            return this.deduplicateAndFilter(knownEvents);
-        } catch (error) {
-            console.error('Search error:', error);
+        const queries = this.buildQueries(region);
+        const results = await Promise.allSettled([
+            this.searchWikipedia(queries, timeout),
+            this.searchDuckDuckGo(queries, timeout)
+        ]);
+
+        const failures = results.filter(r => r.status === 'rejected');
+        let candidates = [];
+        results.forEach(r => {
+            if (r.status === 'fulfilled') candidates = candidates.concat(r.value);
+        });
+
+        if (candidates.length === 0) {
+            if (failures.length === 2) {
+                throw new Error('All online sources failed. Please try again later.');
+            }
             return [];
+        }
+
+        // Enrich with structured Wikidata claims (country / location / dates).
+        const claims = await this.fetchWikidataClaims(
+            candidates.map(c => c.wikibaseId).filter(Boolean),
+            timeout
+        ).catch(() => ({}));
+
+        const today = U.startOfLocalDay(new Date());
+        const events = [];
+        candidates.forEach(candidate => {
+            const event = this.finalizeCandidate(candidate, claims, today);
+            // Only surface upcoming events (stated past dates stay in the data,
+            // never rolled forward).
+            if (event && U.parseDateLocal(event.date) >= today) {
+                events.push(event);
+            }
+        });
+
+        return this.filterEventsByRegion(this.deduplicateEvents(events), region).slice(0, 60);
+    }
+
+    buildQueries(region) {
+        if (region !== 'all' && REGION_QUERIES[region]) {
+            return REGION_QUERIES[region].concat(REGION_QUERIES.all.slice(0, 2));
+        }
+        return REGION_QUERIES.all;
+    }
+
+    /** Fetch helper with a hard timeout so the settings value actually matters. */
+    async fetchJson(url, timeoutMs) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        try {
+            const response = await fetch(url, controller ? { signal: controller.signal, cache: 'no-store' } : { cache: 'no-store' });
+            if (!response.ok) throw new Error('HTTP ' + response.status + ' for ' + url);
+            return await response.json();
+        } finally {
+            if (timer) clearTimeout(timer);
         }
     }
 
-    async searchComprehensiveDatabase(region, timeout) {
-        return new Promise((resolve) => {
-            setTimeout(() => {
-                // Generate dates starting from today
-                const today = new Date();
-                const getDate = (daysFromNow) => {
-                    const date = new Date(today);
-                    date.setDate(date.getDate() + daysFromNow);
-                    return date.toISOString().split('T')[0];
-                };
+    /** Source 1: Wikipedia full-text search with intros and page metadata. */
+    async searchWikipedia(queries, timeout) {
+        const limit = Math.max(5, Math.floor(15 / queries.length) + 5);
+        const settled = await Promise.allSettled(queries.map(q => {
+            const url = WIKIPEDIA_API +
+                '?action=query&format=json&formatversion=2&origin=*&redirects=1' +
+                '&generator=search&gsrsearch=' + encodeURIComponent(q) +
+                '&gsrlimit=' + limit +
+                '&prop=extracts|pageprops|info&exintro=1&explaintext=1&exsentences=6&inprop=url';
+            return this.fetchJson(url, timeout);
+        }));
 
-                const comprehensiveEvents = [
-                    // === INDIA EVENTS - FIEO, Ministry, Embassies ===
-                    {
-                        name: 'FIEO Global Sourcing Show 2025',
-                        country: 'India',
-                        city: 'New Delhi',
-                        date: getDate(45),
-                        deadline: getDate(20),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'FIEO (Federation of Indian Export Organisations)',
-                        organizerUrl: 'https://www.fieo.org',
-                        website: 'https://www.fieo.org/events',
-                        registrationUrl: 'https://www.fieo.org/register',
-                        email: 'events@fieo.org',
-                        documents: 'IEC code, GST certificate, Company profile, PAN card, Aadhaar',
-                        description: 'FIEO\'s flagship event for international buyers. Complimentary accommodation and air travel for qualified buyers.'
-                    },
-                    {
-                        name: 'India International Trade Fair 2025',
-                        country: 'India',
-                        city: 'New Delhi',
-                        date: getDate(60),
-                        deadline: getDate(35),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: false },
-                        organizer: 'ITPO (India Trade Promotion Organisation)',
-                        organizerUrl: 'https://www.indiatradefair.com',
-                        website: 'https://www.indiatradefair.com',
-                        registrationUrl: 'https://www.indiatradefair.com/buyer-registration',
-                        email: 'info@itpo.gov.in',
-                        documents: 'Business registration, Import license, Bank statements, Company profile',
-                        description: 'Asia\'s largest trade fair organized by Ministry of Commerce. International buyers get hotel accommodation.'
-                    },
-                    {
-                        name: 'CII Partnership Summit 2025',
-                        country: 'India',
-                        city: 'Mumbai',
-                        date: getDate(90),
-                        deadline: getDate(60),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'CII (Confederation of Indian Industry)',
-                        organizerUrl: 'https://www.cii.in',
-                        website: 'https://www.cii.in/partnership-summit',
-                        registrationUrl: 'https://www.cii.in/register',
-                        email: 'partnership@cii.in',
-                        documents: 'Company credentials, Letter of intent, Financial statements',
-                        description: 'CII\'s flagship B2B event. Premium hosted buyer program with full travel and stay.'
-                    },
-                    {
-                        name: 'FICCI Global Business Summit 2025',
-                        country: 'India',
-                        city: 'New Delhi',
-                        date: getDate(120),
-                        deadline: getDate(90),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'FICCI',
-                        organizerUrl: 'https://www.ficci.in',
-                        website: 'https://www.ficci.in/gbs',
-                        registrationUrl: 'https://www.ficci.in/gbs/register',
-                        email: 'gbs@ficci.com',
-                        documents: 'Business profile, Import-export license, Financial documents',
-                        description: 'India\'s premier business event organized by FICCI. Hosted buyer benefits available.'
-                    },
-                    {
-                        name: 'India International Travel Mart 2025',
-                        country: 'India',
-                        city: 'New Delhi',
-                        date: getDate(150),
-                        deadline: getDate(120),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: false },
-                        organizer: 'IITM Group',
-                        organizerUrl: 'https://www.iitmindia.com',
-                        website: 'https://www.iitmindia.com',
-                        registrationUrl: 'https://www.iitmindia.com/register',
-                        email: 'info@iitmindia.com',
-                        documents: 'GST certificate, Business card, Company profile, ID proof',
-                        description: 'One of India\'s premier international travel trade shows.'
-                    },
-                    {
-                        name: 'SATTE 2025 (South Asia Travel & Tourism)',
-                        country: 'India',
-                        city: 'New Delhi',
-                        date: getDate(180),
-                        deadline: getDate(150),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: false },
-                        organizer: 'FICCI',
-                        organizerUrl: 'https://www.ficci.in',
-                        website: 'https://www.satte.in',
-                        registrationUrl: 'https://www.satte.in/buyers',
-                        email: 'satte@ficci.com',
-                        documents: 'PAN card, Business registration, ID proof',
-                        description: 'South Asia\'s leading travel and tourism exhibition supported by Ministry of Tourism.'
-                    },
-                    {
-                        name: 'India Travel Congress 2025',
-                        country: 'India',
-                        city: 'Mumbai',
-                        date: getDate(210),
-                        deadline: getDate(180),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'ICPB',
-                        organizerUrl: 'https://www.icpb.org',
-                        website: 'https://www.indiatravelcongress.com',
-                        registrationUrl: 'https://www.indiatravelcongress.com/register',
-                        email: 'info@indiatravelcongress.com',
-                        documents: 'Business credentials, Company profile, GST number',
-                        description: 'Annual congregation organized with support from Ministry of Tourism. Premium buyer program.'
-                    },
-                    {
-                        name: 'Engineering Export Promotion Council Fair 2025',
-                        country: 'India',
-                        city: 'Bangalore',
-                        date: getDate(240),
-                        deadline: getDate(210),
-                        industry: 'Manufacturing',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'EEPC India',
-                        organizerUrl: 'https://www.eepcindia.org',
-                        website: 'https://www.eepcindia.org/events',
-                        registrationUrl: 'https://www.eepcindia.org/buyer-registration',
-                        email: 'eepc@eepcindia.net',
-                        documents: 'Import license, Business registration, Bank certificate',
-                        description: 'Ministry of Commerce backed event for engineering goods. International buyers get full support.'
-                    },
-                    {
-                        name: 'ASSOCHAM India-UAE Business Summit 2025',
-                        country: 'India',
-                        city: 'New Delhi',
-                        date: getDate(270),
-                        deadline: getDate(240),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: false },
-                        organizer: 'ASSOCHAM',
-                        organizerUrl: 'https://www.assocham.org',
-                        website: 'https://www.assocham.org/events',
-                        registrationUrl: 'https://www.assocham.org/register',
-                        email: 'events@assocham.com',
-                        documents: 'Company profile, Business license, Trade credentials',
-                        description: 'Bilateral trade event organized by ASSOCHAM with embassy support.'
-                    },
-                    {
-                        name: 'India Pharma & Healthcare Summit 2025',
-                        country: 'India',
-                        city: 'Hyderabad',
-                        date: getDate(300),
-                        deadline: getDate(270),
-                        industry: 'Healthcare',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'FICCI & Ministry of Health',
-                        organizerUrl: 'https://www.ficci.in',
-                        website: 'https://www.indiapharmasummit.com',
-                        registrationUrl: 'https://www.indiapharmasummit.com/buyers',
-                        email: 'pharma@ficci.in',
-                        documents: 'Pharmaceutical license, Import permit, Company credentials',
-                        description: 'Government-backed pharma event with hosted buyer program for international distributors.'
-                    },
-
-                    // === CHINA EVENTS ===
-                    {
-                        name: 'China Import and Export Fair (Canton Fair) 2025',
-                        country: 'China',
-                        city: 'Guangzhou',
-                        date: getDate(75),
-                        deadline: getDate(45),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'China Foreign Trade Centre (Ministry of Commerce)',
-                        organizerUrl: 'https://www.cantonfair.org.cn',
-                        website: 'https://www.cantonfair.org.cn',
-                        registrationUrl: 'https://www.cantonfair.org.cn/en/register',
-                        email: 'info@cantonfair.org.cn',
-                        documents: 'Passport, Business visa, Invitation letter, Company license',
-                        description: 'China\'s largest trade fair backed by Ministry of Commerce with comprehensive buyer support.'
-                    },
-                    {
-                        name: 'ITB China 2025',
-                        country: 'China',
-                        city: 'Shanghai',
-                        date: getDate(105),
-                        deadline: getDate(75),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'Messe Berlin & China Tourism',
-                        organizerUrl: 'https://www.messe-berlin.com',
-                        website: 'https://www.itb-china.com',
-                        registrationUrl: 'https://www.itb-china.com/en/HostedBuyers/',
-                        email: 'info@itb-china.com',
-                        documents: 'Passport, China visa, Business license, Company introduction',
-                        description: 'China\'s largest B2B travel trade show with government support.'
-                    },
-                    {
-                        name: 'China Hi-Tech Fair 2025',
-                        country: 'China',
-                        city: 'Shenzhen',
-                        date: getDate(135),
-                        deadline: getDate(105),
-                        industry: 'Technology',
-                        benefits: { hotel: true, airfare: false },
-                        organizer: 'Ministry of Commerce, China',
-                        organizerUrl: 'http://www.chtf.com',
-                        website: 'http://www.chtf.com',
-                        registrationUrl: 'http://www.chtf.com/english/register',
-                        email: 'chtf@chtf.com',
-                        documents: 'Business credentials, Invitation, Company profile',
-                        description: 'Government-organized tech fair with buyer hospitality program.'
-                    },
-
-                    // === USA EVENTS ===
-                    {
-                        name: 'IMEX America 2025',
-                        country: 'USA',
-                        city: 'Las Vegas',
-                        date: getDate(165),
-                        deadline: getDate(135),
-                        industry: 'MICE',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'IMEX Group',
-                        organizerUrl: 'https://www.imexamerica.com',
-                        website: 'https://www.imexamerica.com',
-                        registrationUrl: 'https://www.imexamerica.com/hosted-buyer',
-                        email: 'info@imexamerica.com',
-                        documents: 'Business card, Company profile, Passport copy',
-                        description: 'Worldwide exhibition for incentive travel, meetings and events.'
-                    },
-                    {
-                        name: 'USA Trade Show 2025',
-                        country: 'USA',
-                        city: 'New York',
-                        date: getDate(195),
-                        deadline: getDate(165),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'U.S. Commercial Service',
-                        organizerUrl: 'https://www.trade.gov',
-                        website: 'https://www.export.gov/tradeshow',
-                        registrationUrl: 'https://www.export.gov/register',
-                        email: 'office@trade.gov',
-                        documents: 'Business license, Import documentation, Financial statements',
-                        description: 'U.S. Department of Commerce organized trade event with buyer assistance program.'
-                    },
-
-                    // === UAE EVENTS ===
-                    {
-                        name: 'Arabian Travel Market 2025',
-                        country: 'UAE',
-                        city: 'Dubai',
-                        date: getDate(225),
-                        deadline: getDate(195),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'Reed Travel Exhibitions & Dubai Tourism',
-                        organizerUrl: 'https://www.reedtravelexhibitions.com',
-                        website: 'https://www.arabiantravelmarket.com',
-                        registrationUrl: 'https://www.arabiantravelmarket.com/hosted-buyers',
-                        email: 'atm@reedexpo.ae',
-                        documents: 'Passport copy, UAE visa (if required), Business profile, Invitation letter',
-                        description: 'Leading Middle East travel event backed by Dubai government.'
-                    },
-                    {
-                        name: 'Dubai International Trade Fair 2025',
-                        country: 'UAE',
-                        city: 'Dubai',
-                        date: getDate(255),
-                        deadline: getDate(225),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'Dubai Chamber of Commerce',
-                        organizerUrl: 'https://www.dubaichamber.com',
-                        website: 'https://www.dubaichamber.com/events',
-                        registrationUrl: 'https://www.dubaichamber.com/register',
-                        email: 'info@dubaichamber.com',
-                        documents: 'Trade license, Passport, Business credentials',
-                        description: 'Dubai Chamber organized event with comprehensive buyer program.'
-                    },
-
-                    // === SINGAPORE ===
-                    {
-                        name: 'ITB Asia 2025',
-                        country: 'Singapore',
-                        city: 'Singapore',
-                        date: getDate(285),
-                        deadline: getDate(255),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'Messe Berlin & Singapore Tourism Board',
-                        organizerUrl: 'https://www.messe-berlin.com',
-                        website: 'https://www.itb-asia.com',
-                        registrationUrl: 'https://www.itb-asia.com/HostedBuyers/',
-                        email: 'info@itb-asia.com',
-                        documents: 'Passport, Business card, Company brochure',
-                        description: 'Asia\'s leading travel trade show with Singapore Tourism Board support.'
-                    },
-                    {
-                        name: 'Singapore International Trade Fair 2025',
-                        country: 'Singapore',
-                        city: 'Singapore',
-                        date: getDate(315),
-                        deadline: getDate(285),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: false },
-                        organizer: 'Enterprise Singapore',
-                        organizerUrl: 'https://www.enterprisesg.gov.sg',
-                        website: 'https://www.singaporetradefair.com',
-                        registrationUrl: 'https://www.singaporetradefair.com/buyers',
-                        email: 'contact@enterprisesg.gov.sg',
-                        documents: 'Business registration, Trade credentials, Company profile',
-                        description: 'Government-backed trade event with international buyer support.'
-                    },
-
-                    // === EUROPE ===
-                    {
-                        name: 'ITB Berlin 2025',
-                        country: 'Germany',
-                        city: 'Berlin',
-                        date: getDate(345),
-                        deadline: getDate(315),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'Messe Berlin GmbH',
-                        organizerUrl: 'https://www.messe-berlin.de',
-                        website: 'https://www.itb.com',
-                        registrationUrl: 'https://www.itb.com/en/Trade-Visitors/HostedBuyers/',
-                        email: 'itb@messe-berlin.de',
-                        documents: 'Passport, Business visa, Trade license, Company profile',
-                        description: 'World\'s largest tourism trade fair with extensive hosted buyer program.'
-                    },
-                    {
-                        name: 'WTM London 2025',
-                        country: 'UK',
-                        city: 'London',
-                        date: getDate(375),
-                        deadline: getDate(345),
-                        industry: 'Tourism',
-                        benefits: { hotel: false, airfare: true },
-                        organizer: 'Reed Travel Exhibitions & VisitBritain',
-                        organizerUrl: 'https://www.wtm.com',
-                        website: 'https://www.wtm.com/london',
-                        registrationUrl: 'https://www.wtm.com/london/en-gb/visitor/hosted-buyers.html',
-                        email: 'wtm@reedexpo.co.uk',
-                        documents: 'Valid passport, Business credentials, Company registration',
-                        description: 'World Travel Market London is the leading global event for travel industry.'
-                    },
-                    {
-                        name: 'FITUR Madrid 2025',
-                        country: 'Spain',
-                        city: 'Madrid',
-                        date: getDate(405),
-                        deadline: getDate(375),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'IFEMA & Turespaña',
-                        organizerUrl: 'https://www.ifema.es',
-                        website: 'https://www.fitur.es',
-                        registrationUrl: 'https://www.fitur.es/en/hosted-buyers',
-                        email: 'fitur@ifema.es',
-                        documents: 'Passport, Schengen visa, Business credentials',
-                        description: 'International Tourism Trade Fair with Spanish Tourism Board support.'
-                    },
-                    {
-                        name: 'IFTM Top Resa Paris 2025',
-                        country: 'France',
-                        city: 'Paris',
-                        date: getDate(435),
-                        deadline: getDate(405),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: false },
-                        organizer: 'Reed Expositions France & Atout France',
-                        organizerUrl: 'https://www.reedexpo.fr',
-                        website: 'https://www.iftm.fr',
-                        registrationUrl: 'https://www.iftm.fr/en-gb/hosted-buyers',
-                        email: 'info@iftm.fr',
-                        documents: 'Passport, Business card, Professional credentials',
-                        description: 'France\'s leading travel trade show with tourism board backing.'
-                    },
-
-                    // === SOUTH ASIA ===
-                    {
-                        name: 'Nepal Travel Mart 2025',
-                        country: 'Nepal',
-                        city: 'Kathmandu',
-                        date: getDate(465),
-                        deadline: getDate(435),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'Nepal Tourism Board',
-                        organizerUrl: 'https://www.ntb.gov.np',
-                        website: 'https://www.nepaltravelmart.com',
-                        registrationUrl: 'https://www.nepaltravelmart.com/register',
-                        email: 'info@ntb.gov.np',
-                        documents: 'Passport, Business card, Company profile',
-                        description: 'Government-organized travel trade show with full buyer support.'
-                    },
-                    {
-                        name: 'Sri Lanka Travel Trade Meet 2025',
-                        country: 'Sri Lanka',
-                        city: 'Colombo',
-                        date: getDate(495),
-                        deadline: getDate(465),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: false },
-                        organizer: 'Sri Lanka Tourism Promotion Bureau',
-                        organizerUrl: 'https://www.srilanka.travel',
-                        website: 'https://www.srilankatourism.org',
-                        registrationUrl: 'https://www.srilankatourism.org/buyers',
-                        email: 'info@srilanka.travel',
-                        documents: 'Passport, Business registration, Recommendation letter',
-                        description: 'Government tourism board organized event with hosted buyer benefits.'
-                    },
-                    {
-                        name: 'Bangladesh Trade Fair 2025',
-                        country: 'Bangladesh',
-                        city: 'Dhaka',
-                        date: getDate(525),
-                        deadline: getDate(495),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'Export Promotion Bureau, Bangladesh',
-                        organizerUrl: 'https://www.epb.gov.bd',
-                        website: 'https://www.bangladeshtrade.com',
-                        registrationUrl: 'https://www.bangladeshtrade.com/register',
-                        email: 'info@epb.gov.bd',
-                        documents: 'Passport, Business credentials, Import license',
-                        description: 'Ministry of Commerce organized event with international buyer program.'
-                    },
-
-                    // === THAILAND & SOUTHEAST ASIA ===
-                    {
-                        name: 'PATA Travel Mart 2025',
-                        country: 'Thailand',
-                        city: 'Bangkok',
-                        date: getDate(555),
-                        deadline: getDate(525),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'PATA & Tourism Authority of Thailand',
-                        organizerUrl: 'https://www.pata.org',
-                        website: 'https://www.patatravelmart.com',
-                        registrationUrl: 'https://www.patatravelmart.com/buyers',
-                        email: 'patatm@pata.org',
-                        documents: 'Passport, Business credentials, Letter of recommendation',
-                        description: 'Asia Pacific\'s premier travel trade show with government backing.'
-                    },
-                    {
-                        name: 'Thailand International Trade Fair 2025',
-                        country: 'Thailand',
-                        city: 'Bangkok',
-                        date: getDate(585),
-                        deadline: getDate(555),
-                        industry: 'Trade',
-                        benefits: { hotel: true, airfare: false },
-                        organizer: 'Department of International Trade Promotion',
-                        organizerUrl: 'https://www.ditp.go.th',
-                        website: 'https://www.thailandtradefair.com',
-                        registrationUrl: 'https://www.thailandtradefair.com/buyers',
-                        email: 'contact@ditp.go.th',
-                        documents: 'Business license, Passport, Trade documents',
-                        description: 'Government trade promotion department organized fair with buyer benefits.'
-                    },
-
-                    // === JAPAN ===
-                    {
-                        name: 'JATA Tourism Expo Japan 2025',
-                        country: 'Japan',
-                        city: 'Tokyo',
-                        date: getDate(615),
-                        deadline: getDate(585),
-                        industry: 'Tourism',
-                        benefits: { hotel: true, airfare: true },
-                        organizer: 'JATA & Japan National Tourism Organization',
-                        organizerUrl: 'https://www.jata-net.or.jp',
-                        website: 'https://www.t-expo.jp',
-                        registrationUrl: 'https://www.t-expo.jp/en/buyer/',
-                        email: 'info@jata-net.or.jp',
-                        documents: 'Passport, Business card, Company introduction',
-                        description: 'Japan\'s largest tourism trade show with JNTO support for international buyers.'
-                    }
-                ];
-
-                resolve(this.filterEventsByRegion(comprehensiveEvents, region));
-            }, 1000);
+        const candidates = [];
+        const seenTitles = new Set();
+        settled.forEach(result => {
+            if (result.status !== 'fulfilled') return;
+            const pages = (result.value.query && result.value.query.pages) || [];
+            pages.forEach(page => {
+                if (!page || !page.title || seenTitles.has(page.title)) return;
+                seenTitles.add(page.title);
+                const candidate = this.normalizeWikipediaPage(page);
+                if (candidate) candidates.push(candidate);
+            });
         });
+        return candidates;
     }
 
+    /** Source 3: DuckDuckGo Instant Answer (best effort, keyless). */
+    async searchDuckDuckGo(queries, timeout) {
+        const settled = await Promise.allSettled(queries.slice(0, 3).map(q =>
+            this.fetchJson(
+                DDG_API + '?format=json&no_html=1&skip_disambig=1&q=' + encodeURIComponent(q + ' hosted buyer event'),
+                timeout
+            )
+        ));
+
+        const candidates = [];
+        settled.forEach(result => {
+            if (result.status !== 'fulfilled') return;
+            const data = result.value;
+            const push = (title, text, url) => {
+                const candidate = this.buildCandidate(title, text, url, 'DuckDuckGo');
+                if (candidate) candidates.push(candidate);
+            };
+            if (data.Heading && (data.AbstractText || data.AbstractURL)) {
+                push(data.Heading, data.AbstractText || '', data.AbstractURL || '');
+            }
+            (data.RelatedTopics || []).slice(0, 5).forEach(topic => {
+                if (topic && topic.Text && topic.FirstURL) {
+                    push(topic.Text.split(' - ')[0], topic.Text, topic.FirstURL);
+                }
+            });
+        });
+        return candidates;
+    }
+
+    /** Source 2: batched Wikidata claims for country, location and dates. */
+    async fetchWikidataClaims(qids, timeout) {
+        const unique = [...new Set(qids.filter(Boolean))];
+        if (unique.length === 0) return {};
+
+        const entities = {};
+        for (let i = 0; i < unique.length; i += 40) {
+            const batch = unique.slice(i, i + 40);
+            const url = WIKIDATA_API +
+                '?action=wbgetentities&format=json&origin=*&props=claims&ids=' +
+                batch.join('|');
+            const data = await this.fetchJson(url, timeout);
+            Object.assign(entities, data.entities || {});
+        }
+
+        // Collect referenced country/location entity ids, then fetch their labels.
+        const refIds = new Set();
+        const claimValue = (entity, prop) => {
+            const claims = (entity && entity.claims && entity.claims[prop]) || [];
+            for (const claim of claims) {
+                const value = claim && claim.mainsnak && claim.mainsnak.datavalue && claim.mainsnak.datavalue.value;
+                if (value && value.id) return value.id;
+            }
+            return null;
+        };
+
+        const summary = {};
+        Object.keys(entities).forEach(qid => {
+            const entity = entities[qid];
+            const countryId = claimValue(entity, 'P17');
+            const locationId = claimValue(entity, 'P276') || claimValue(entity, 'P131');
+            const date = this.latestClaimDate(entity);
+            if (countryId) refIds.add(countryId);
+            if (locationId) refIds.add(locationId);
+            summary[qid] = { countryId, locationId, date };
+        });
+
+        const labels = {};
+        const refList = [...refIds];
+        for (let i = 0; i < refList.length; i += 40) {
+            const batch = refList.slice(i, i + 40);
+            const url = WIKIDATA_API +
+                '?action=wbgetentities&format=json&origin=*&props=labels&languages=en&ids=' +
+                batch.join('|');
+            const data = await this.fetchJson(url, timeout);
+            Object.keys(data.entities || {}).forEach(qid => {
+                const label = data.entities[qid].labels && data.entities[qid].labels.en;
+                if (label && label.value) labels[qid] = label.value;
+            });
+        }
+
+        Object.keys(summary).forEach(qid => {
+            const entry = summary[qid];
+            entry.country = entry.countryId ? (labels[entry.countryId] || '') : '';
+            entry.location = entry.locationId ? (labels[entry.locationId] || '') : '';
+        });
+        return summary;
+    }
+
+    /** Latest P585/P580/P582 time claim on a Wikidata entity. */
+    latestClaimDate(entity) {
+        let best = null;
+        ['P585', 'P580', 'P582'].forEach(prop => {
+            const claims = (entity && entity.claims && entity.claims[prop]) || [];
+            claims.forEach(claim => {
+                const value = claim && claim.mainsnak && claim.mainsnak.datavalue && claim.mainsnak.datavalue.value;
+                if (value && typeof value.time === 'string') {
+                    const match = value.time.match(/^[+-]?(\d{4,})-(\d{2})-(\d{2})/);
+                    if (match) {
+                        const iso = match[1].padStart(4, '0') + '-' + match[2] + '-' + match[3];
+                        if (!best || iso > best) best = iso;
+                    }
+                }
+            });
+        });
+        return best;
+    }
+
+    /** Convert a Wikipedia page payload into a search candidate (pure). */
+    normalizeWikipediaPage(page) {
+        const extract = String(page.extract || '').trim();
+        const title = String(page.title || '').trim();
+        if (!title || !extract) return null;
+        return this.buildCandidate(title, extract, page.fullurl || '', 'Wikipedia',
+            (page.pageprops && page.pageprops.wikibase_item) || null);
+    }
+
+    /** Build a raw candidate shared by all sources (pure). */
+    buildCandidate(name, text, url, foundVia, wikibaseId) {
+        const cleanName = String(name || '').trim().replace(/\s+/g, ' ');
+        const cleanText = String(text || '').trim().replace(/\s+/g, ' ');
+        if (!cleanName || cleanText.length < 20) return null;
+        return {
+            name: cleanName.slice(0, 200),
+            text: cleanText.slice(0, 1200),
+            url: U.safeUrl(url),
+            foundVia,
+            wikibaseId: wikibaseId || null
+        };
+    }
+
+    /** Combine a candidate with Wikidata claims into a finished event, or null. */
+    finalizeCandidate(candidate, claims, today) {
+        const text = candidate.text;
+        const claim = (candidate.wikibaseId && claims[candidate.wikibaseId]) || {};
+
+        let country = U.normalizeCountryName(claim.country || '') || this.detectCountry(text);
+        country = U.normalizeCountryName(country);
+        const city = U.normalizeCountryName(claim.location || '');
+
+        // Date: prefer structured Wikidata claims; fall back to text extraction.
+        let date = U.coerceDateString(claim.date || '');
+        let dateEstimated = false;
+        if (!date || U.parseDateLocal(date) < today) {
+            const extracted = this.extractDateFromText(text, today);
+            if (extracted) {
+                date = extracted.date;
+                dateEstimated = extracted.estimated;
+            } else {
+                date = '';
+            }
+        }
+        if (!date) return null; // no honest date -> do not show the event
+
+        const benefits = this.detectBenefits(text);
+        return {
+            name: candidate.name,
+            country,
+            city,
+            date,
+            ...(dateEstimated ? { dateEstimated: true } : {}),
+            deadline: '',
+            industry: this.detectIndustry(text),
+            organizer: this.detectOrganizer(text),
+            organizerUrl: '',
+            website: candidate.url,
+            registrationUrl: '',
+            email: '',
+            phone: '',
+            documents: '',
+            description: text.slice(0, 400),
+            benefits,
+            source: 'online',
+            foundVia: candidate.foundVia
+        };
+    }
+
+    /**
+     * Extract an event date from free text (pure).
+     * Supports "4-7 March 2026", "March 4-7, 2026", "March 2026", and
+     * recurring phrases like "held annually in March". Returns
+     * { date: 'YYYY-MM-DD', estimated: bool } or null.
+     *
+     * Stated years are used exactly as written (never rolled forward); only
+     * recurring phrases without a year are rolled to their next occurrence.
+     */
+    extractDateFromText(text, today) {
+        const source = String(text || '');
+        const now = today ? new Date(today) : U.startOfLocalDay(new Date());
+        const currentYear = now.getFullYear();
+        const currentMonth = now.getMonth();
+
+        // "4-7 March 2026" / "4 to 7 March 2026" / "4 March 2026"
+        let m = source.match(new RegExp('(\\d{1,2})(?:\\s*(?:-|–|to)\\s*\\d{1,2})?\\s+' + MONTH_PATTERN + '\\s+(20\\d{2})', 'i'));
+        if (m) {
+            return { date: this.composeDate(MONTHS[m[2].toLowerCase()], Number(m[1]), Number(m[3])), estimated: false };
+        }
+        // "March 4-7, 2026" / "March 4, 2026"
+        m = source.match(new RegExp(MONTH_PATTERN + '\\s+(\\d{1,2})(?:\\s*(?:-|–|to)\\s*\\d{1,2})?,?\\s+(20\\d{2})', 'i'));
+        if (m) {
+            return { date: this.composeDate(MONTHS[m[1].toLowerCase()], Number(m[2]), Number(m[3])), estimated: false };
+        }
+        // "March 2026" (year stated, day estimated)
+        m = source.match(new RegExp(MONTH_PATTERN + '\\s+(20\\d{2})', 'i'));
+        if (m) {
+            return { date: this.composeDate(MONTHS[m[1].toLowerCase()], 15, Number(m[2])), estimated: true };
+        }
+        // "held annually in March" / "every March" / "in March" with no year:
+        // roll forward to the next occurrence of that month.
+        m = source.match(new RegExp('(?:annually|annual|every|each|in|during|takes place in|held in)\\s+' + MONTH_PATTERN, 'i'));
+        if (m) {
+            const month = MONTHS[m[1].toLowerCase()];
+            const year = (month >= currentMonth) ? currentYear : currentYear + 1;
+            return { date: this.composeDate(month, 15, year), estimated: true };
+        }
+        return null;
+    }
+
+    composeDate(month, day, year) {
+        return U.toISODate(new Date(year, month, Math.min(Math.max(day, 1), 31)));
+    }
+
+    /** Heuristic benefit detection from real page text (pure). */
+    detectBenefits(text) {
+        const source = String(text || '');
+        const hotel = /\b(complimentary|free|covered|sponsored|provided|full)\s+(hotel|accommodation|lodging|stay)\b/i.test(source) ||
+            /\bhosted buyer\b[\s\S]{0,200}\b(accommodation|hotel|lodging)\b/i.test(source);
+        const airfare = /\b(complimentary|free|covered|sponsored|provided|return|full)\s+(air\s?fare|flights?|air travel|air tickets?)\b/i.test(source) ||
+            /\bair\s?fare\b/i.test(source);
+        return { hotel, airfare };
+    }
+
+    detectIndustry(text) {
+        const source = String(text || '').toLowerCase();
+        const map = [
+            ['Tourism', ['tourism', 'travel', 'hospitality', 'destination']],
+            ['MICE', ['mice', 'meetings industry', 'incentive travel', 'convention']],
+            ['Technology', ['technology', 'hi-tech', 'high tech', 'it fair', 'digital', 'startup']],
+            ['Healthcare', ['pharma', 'healthcare', 'medical', 'health']],
+            ['Manufacturing', ['engineering', 'manufacturing', 'machinery', 'industrial']],
+            ['Trade', ['trade fair', 'trade show', 'export', 'import', 'sourcing', 'b2b', 'commerce']]
+        ];
+        for (const [industry, keywords] of map) {
+            if (keywords.some(k => source.includes(k))) return industry;
+        }
+        return '';
+    }
+
+    detectOrganizer(text) {
+        const m = String(text || '').match(/\b(?:organis|organiz)(?:ed|es|ing)?\s+by\s+([A-Z][^.,;)]{2,80})/);
+        return m ? m[1].trim().replace(/\s+&\s+.*$/, '') : '';
+    }
+
+    detectCountry(text) {
+        const source = String(text || '');
+        for (const country of KNOWN_COUNTRIES) {
+            const re = new RegExp('\\b' + country.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i');
+            if (re.test(source)) return country;
+        }
+        return '';
+    }
+
+    /** Region filter - country lists kept in sync with app.js. */
     filterEventsByRegion(events, region) {
         const regionMapping = {
             'india': ['India'],
             'china': ['China'],
-            'south-asia': ['Nepal', 'Bangladesh', 'Sri Lanka', 'Pakistan', 'Bhutan', 'Maldives'],
-            'rest-world': ['USA', 'UK', 'Germany', 'UAE', 'Singapore', 'Thailand', 'Malaysia', 
-                          'France', 'Spain', 'Italy', 'Japan', 'South Korea', 'Australia', 'Canada']
+            'south-asia': ['Nepal', 'Bangladesh', 'Sri Lanka', 'Pakistan', 'Bhutan', 'Maldives', 'Afghanistan'],
+            'rest-world': []
         };
 
-        if (region === 'all') {
-            return events;
+        if (region === 'all') return events;
+        if (region === 'rest-world') {
+            const others = new Set(regionMapping.india
+                .concat(regionMapping.china)
+                .concat(regionMapping['south-asia']));
+            return events.filter(event => !others.has(event.country));
         }
-
         const countries = regionMapping[region] || [];
         return events.filter(event => countries.includes(event.country));
     }
 
-    deduplicateAndFilter(events) {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-
-        const futureEvents = events.filter(event => {
-            const eventDate = new Date(event.date);
-            return eventDate >= today;
-        });
-
+    /** Drop duplicates by stable key: name + country (dates can shift between runs). */
+    deduplicateEvents(events) {
         const unique = [];
         const seen = new Set();
-
-        futureEvents.forEach(event => {
-            const key = `${event.name.toLowerCase()}-${event.date}`;
+        events.forEach(event => {
+            const key = String(event.name || '').toLowerCase() + '|' + String(event.country || '').toLowerCase();
             if (!seen.has(key)) {
                 seen.add(key);
                 unique.push(event);
             }
         });
-
+        unique.sort((a, b) => String(a.date).localeCompare(String(b.date)));
         return unique;
     }
 
+    /** Attach ids/timestamps before storing a search result. */
     async enrichEventData(event) {
         return {
             ...event,
             id: this.generateId(),
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
-            source: 'online_search'
+            source: event.source || 'online'
         };
     }
 
     generateId() {
-        return 'event_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+        if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+            return 'event_' + crypto.randomUUID().replace(/-/g, '').slice(0, 21);
+        }
+        return 'event_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
     }
 }
 
-window.EventSearchEngine = EventSearchEngine;
+/**
+ * Clearly-labelled SAMPLE dataset for offline demos and the
+ * "Load Sample Data" button. The events below model real recurring hosted
+ * buyer programmes, but the per-run dates are illustrative - every record is
+ * marked source: 'sample' and rendered with a "Sample" badge in the UI.
+ */
+function getSampleEvents() {
+    const today = U.startOfLocalDay(new Date());
+    const getDate = (daysFromNow) => {
+        const date = new Date(today);
+        date.setDate(date.getDate() + daysFromNow);
+        return U.toISODate(date);
+    };
+    const yearOf = (daysFromNow) => {
+        const date = new Date(today);
+        date.setDate(date.getDate() + daysFromNow);
+        return date.getFullYear();
+    };
+    const sample = (name, country, city, days, deadlineDays, industry, benefits, organizer, website, description) => ({
+        name: name + ' ' + yearOf(days),
+        country, city,
+        date: getDate(days),
+        deadline: deadlineDays === null ? '' : getDate(deadlineDays),
+        industry,
+        benefits,
+        organizer,
+        organizerUrl: U.safeUrl(website),
+        website: U.safeUrl(website),
+        registrationUrl: '',
+        email: '',
+        phone: '',
+        documents: '',
+        description: '[Sample record - verify dates and benefits with the organizer.] ' + description,
+        source: 'sample'
+    });
+
+    return [
+        sample('FIEO Global Sourcing Show', 'India', 'New Delhi', 45, 20, 'Trade', { hotel: true, airfare: true },
+            'FIEO (Federation of Indian Export Organisations)', 'https://www.fieo.org',
+            "FIEO's flagship event for international buyers. Complimentary accommodation and air travel for qualified buyers."),
+        sample('India International Trade Fair', 'India', 'New Delhi', 60, 35, 'Trade', { hotel: true, airfare: false },
+            'ITPO (India Trade Promotion Organisation)', 'https://www.indiatradefair.com',
+            "Asia's large trade fair organised by the Ministry of Commerce. International buyers get hotel accommodation."),
+        sample('CII Partnership Summit', 'India', 'Mumbai', 90, 60, 'Trade', { hotel: true, airfare: true },
+            'CII (Confederation of Indian Industry)', 'https://www.cii.in',
+            "CII's flagship B2B event. Premium hosted buyer programme with travel and stay support."),
+        sample('FICCI Global Business Summit', 'India', 'New Delhi', 120, 90, 'Trade', { hotel: true, airfare: true },
+            'FICCI', 'https://www.ficci.in',
+            "India's premier business event organised by FICCI. Hosted buyer benefits available."),
+        sample('SATTE (South Asia Travel & Tourism Exchange)', 'India', 'New Delhi', 180, 150, 'Tourism', { hotel: true, airfare: false },
+            'FICCI', 'https://www.satte.in',
+            "South Asia's leading travel and tourism exhibition supported by the Ministry of Tourism."),
+        sample('Canton Fair (China Import and Export Fair)', 'China', 'Guangzhou', 75, 45, 'Trade', { hotel: true, airfare: true },
+            'China Foreign Trade Centre', 'https://www.cantonfair.org.cn',
+            "China's largest trade fair backed by the Ministry of Commerce with buyer support programmes."),
+        sample('ITB China', 'China', 'Shanghai', 105, 75, 'Tourism', { hotel: true, airfare: true },
+            'Messe Berlin', 'https://www.itb-china.com',
+            "China's B2B travel trade show with hosted buyer programmes."),
+        sample('China Hi-Tech Fair', 'China', 'Shenzhen', 135, 105, 'Technology', { hotel: true, airfare: false },
+            'China Hi-Tech Fair Committee', 'http://www.chtf.com',
+            'Government-organised tech fair with a buyer hospitality programme.'),
+        sample('Nepal Travel Mart', 'Nepal', 'Kathmandu', 465, 435, 'Tourism', { hotel: true, airfare: true },
+            'Nepal Tourism Board', 'https://www.ntb.gov.np',
+            'Government-organised travel trade show with hosted buyer support.'),
+        sample('Sri Lanka Travel Trade Meet', 'Sri Lanka', 'Colombo', 495, 465, 'Tourism', { hotel: true, airfare: false },
+            'Sri Lanka Tourism Promotion Bureau', 'https://www.srilanka.travel',
+            'Tourism board event with hosted buyer benefits.'),
+        sample('Bangladesh Trade Fair', 'Bangladesh', 'Dhaka', 525, 495, 'Trade', { hotel: true, airfare: true },
+            'Export Promotion Bureau, Bangladesh', 'https://www.epb.gov.bd',
+            'International buyer programme run by the Export Promotion Bureau.'),
+        sample('IMEX America', 'USA', 'Las Vegas', 165, 135, 'MICE', { hotel: true, airfare: true },
+            'IMEX Group', 'https://www.imexamerica.com',
+            'Worldwide exhibition for incentive travel, meetings and events, with a hosted buyer programme.'),
+        sample('Arabian Travel Market', 'UAE', 'Dubai', 225, 195, 'Tourism', { hotel: true, airfare: true },
+            'RX (Reed Travel Exhibitions)', 'https://www.arabiantravelmarket.com',
+            'Leading Middle East travel event with hosted buyer programmes.'),
+        sample('ITB Asia', 'Singapore', 'Singapore', 285, 255, 'Tourism', { hotel: true, airfare: true },
+            'Messe Berlin (Singapore)', 'https://www.itb-asia.com',
+            "Asia's leading travel trade show with a hosted buyer programme."),
+        sample('ITB Berlin', 'Germany', 'Berlin', 345, 315, 'Tourism', { hotel: true, airfare: true },
+            'Messe Berlin GmbH', 'https://www.itb.com',
+            "The world's largest tourism trade fair with an extensive hosted buyer programme."),
+        sample('WTM London', 'UK', 'London', 375, 345, 'Tourism', { hotel: false, airfare: true },
+            'RX (Reed Travel Exhibitions)', 'https://www.wtm.com',
+            'World Travel Market London - hosted buyer programmes vary by year.'),
+        sample('FITUR Madrid', 'Spain', 'Madrid', 405, 375, 'Tourism', { hotel: true, airfare: true },
+            'IFEMA Madrid', 'https://www.fitur.es',
+            'International tourism trade fair with hosted buyer programmes.'),
+        sample('PATA Travel Mart', 'Thailand', 'Bangkok', 555, 525, 'Tourism', { hotel: true, airfare: true },
+            'PATA', 'https://www.pata.org',
+            "Asia Pacific's premier travel trade show with hosted buyer support.")
+    ];
+}
+
+if (typeof window !== 'undefined') {
+    window.EventSearchEngine = EventSearchEngine;
+    window.getSampleEvents = getSampleEvents;
+}
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = EventSearchEngine;
+    module.exports.getSampleEvents = getSampleEvents;
+    module.exports.REGION_QUERIES = REGION_QUERIES;
+}
