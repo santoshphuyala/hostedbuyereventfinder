@@ -588,6 +588,31 @@ class SavedRecordsManager {
         reader.readAsText(file);
     }
 
+    /** Normalize one Saved Records worksheet row, including Excel date serials. */
+    normalizeExcelRow(row, date1904 = false) {
+        return this.normalizeRecord({
+            name: row['Event Name'],
+            country: row['Country'],
+            city: row['City'],
+            organizer: row['Organizer'],
+            industry: row['Industry'] !== 'N/A' ? row['Industry'] : '',
+            date: U.coerceExcelDateString(row['Event Date'], date1904),
+            deadline: row['Registration Deadline'] !== 'N/A'
+                ? U.coerceExcelDateString(row['Registration Deadline'], date1904)
+                : '',
+            benefits: {
+                hotel: row['Hotel'] === 'Yes',
+                airfare: row['Airfare'] === 'Yes'
+            },
+            website: row['Website'] !== 'N/A' ? row['Website'] : '',
+            registrationUrl: row['Registration URL'] !== 'N/A' ? row['Registration URL'] : '',
+            email: row['Email'] !== 'N/A' ? row['Email'] : '',
+            documents: row['Documents'] !== 'N/A' ? row['Documents'] : '',
+            notes: row['Notes'] || '',
+            savedAt: row['Saved On'] || new Date().toISOString()
+        });
+    }
+
     /**
      * Import from Excel (Smart - no duplicates)
      */
@@ -603,30 +628,13 @@ class SavedRecordsManager {
                 const workbook = XLSX.read(data, { type: 'array' });
                 const worksheet = workbook.Sheets[workbook.SheetNames[0]];
                 const jsonData = XLSX.utils.sheet_to_json(worksheet);
+                const date1904 = !!(workbook.Workbook && workbook.Workbook.WBProps && workbook.Workbook.WBProps.date1904);
 
                 let newCount = 0;
                 let duplicateCount = 0;
 
                 jsonData.forEach(row => {
-                    const record = this.normalizeRecord({
-                        name: row['Event Name'],
-                        country: row['Country'],
-                        city: row['City'],
-                        organizer: row['Organizer'],
-                        industry: row['Industry'] !== 'N/A' ? row['Industry'] : '',
-                        date: row['Event Date'],
-                        deadline: row['Registration Deadline'] !== 'N/A' ? row['Registration Deadline'] : '',
-                        benefits: {
-                            hotel: row['Hotel'] === 'Yes',
-                            airfare: row['Airfare'] === 'Yes'
-                        },
-                        website: row['Website'] !== 'N/A' ? row['Website'] : '',
-                        registrationUrl: row['Registration URL'] !== 'N/A' ? row['Registration URL'] : '',
-                        email: row['Email'] !== 'N/A' ? row['Email'] : '',
-                        documents: row['Documents'] !== 'N/A' ? row['Documents'] : '',
-                        notes: row['Notes'] || '',
-                        savedAt: row['Saved On'] || new Date().toISOString()
-                    });
+                    const record = this.normalizeExcelRow(row, date1904);
 
                     if (!record.name) {
                         duplicateCount++;

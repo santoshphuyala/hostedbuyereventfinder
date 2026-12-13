@@ -30,12 +30,14 @@ class HostedBuyerApp {
         this.updateStats();
         this.updateRegionCounts();
 
-        // Auto-load events on first visit (real online search)
-        if (this.events.length === 0) {
-            setTimeout(() => {
-                this.refreshOnlineEvents();
-            }, 1000);
+        // Respect the user's auto-refresh preference on every app launch.
+        if (this.shouldAutoRefreshOnLaunch()) {
+            setTimeout(() => this.refreshOnlineEvents(), 1000);
         }
+    }
+
+    shouldAutoRefreshOnLaunch() {
+        return localStorage.getItem('autoRefresh') !== 'false';
     }
 
     // Connection Management
@@ -101,6 +103,23 @@ class HostedBuyerApp {
         return String(name || '').toLowerCase().trim() + '|' + String(country || '').toLowerCase().trim();
     }
 
+    /** Refresh the stored event snapshot in My Events without losing its tracking state. */
+    syncTrackedEvent(event) {
+        const key = this.eventKey(event.name, event.country);
+        const index = this.myEvents.findIndex(item =>
+            item.id === event.id || this.eventKey(item.name, item.country) === key
+        );
+        if (index === -1) return;
+
+        const tracked = this.myEvents[index];
+        this.myEvents[index] = U.normalizeEvent({
+            ...event,
+            status: tracked.status || 'interested',
+            addedDate: tracked.addedDate || new Date().toISOString(),
+            ...(tracked.notes !== undefined ? { notes: tracked.notes } : {})
+        }, event.id);
+    }
+
     /**
      * Insert or update an event by stable key.
      * @returns {'added'|'updated'|'skipped'}
@@ -113,6 +132,7 @@ class HostedBuyerApp {
         const index = this.events.findIndex(e => this.eventKey(e.name, e.country) === key);
         if (index === -1) {
             this.events.push(event);
+            this.syncTrackedEvent(event);
             return 'added';
         }
         // Keep the stored id/createdAt; refresh mutable fields when the search
@@ -139,6 +159,7 @@ class HostedBuyerApp {
             },
             updatedAt: new Date().toISOString()
         }, existing.id);
+        this.syncTrackedEvent(this.events[index]);
         return 'updated';
     }
 
@@ -165,7 +186,8 @@ class HostedBuyerApp {
         try {
             const newEvents = await this.searchEngine.searchEvents({
                 region: this.currentRegion,
-                timeout: parseInt(localStorage.getItem('searchTimeout') || 30, 10) * 1000
+                timeout: parseInt(localStorage.getItem('searchTimeout') || 30, 10) * 1000,
+                multipleSources: localStorage.getItem('searchMultipleSources') !== 'false'
             });
 
             let added = 0;
@@ -295,6 +317,9 @@ class HostedBuyerApp {
         document.getElementById('autoRefresh').addEventListener('change', (e) => {
             localStorage.setItem('autoRefresh', e.target.checked);
         });
+        document.getElementById('searchMultipleSources').addEventListener('change', (e) => {
+            localStorage.setItem('searchMultipleSources', e.target.checked);
+        });
 
         document.getElementById('searchTimeout').addEventListener('change', (e) => {
             localStorage.setItem('searchTimeout', e.target.value);
@@ -370,6 +395,7 @@ class HostedBuyerApp {
 
         // Load settings
         document.getElementById('autoRefresh').checked = localStorage.getItem('autoRefresh') !== 'false';
+        document.getElementById('searchMultipleSources').checked = localStorage.getItem('searchMultipleSources') !== 'false';
         document.getElementById('searchTimeout').value = localStorage.getItem('searchTimeout') || 30;
     }
 
@@ -705,6 +731,7 @@ class HostedBuyerApp {
                                 </a></li>
                                 <li><a class="dropdown-item" href="#" onclick="featuresManager.showWeather('${esc(event.id)}')">
                                     <i class="bi bi-cloud-sun"></i> Weather Forecast
+                                    <small class="d-block text-muted ms-4">Sends event city to Open-Meteo</small>
                                 </a></li>
                                 <li><hr class="dropdown-divider"></li>
                                 <li><a class="dropdown-item" href="#" onclick="featuresManager.openROITracker('${esc(event.id)}')">
@@ -723,7 +750,9 @@ class HostedBuyerApp {
 
     // Event Details
     showEventDetails(eventId) {
-        const event = this.events.find(e => e.id === eventId);
+        // Past events are pruned from Discover, but tracked snapshots remain as
+        // history and should still be inspectable from My Events.
+        const event = this.events.find(e => e.id === eventId) || this.myEvents.find(e => e.id === eventId);
         if (!event) return;
 
         this.currentEventId = eventId;
@@ -1029,6 +1058,7 @@ class HostedBuyerApp {
             this.events.push(eventData);
             this.showToast('Event added successfully!', 'success');
         }
+        this.syncTrackedEvent(eventData);
 
         this.saveToStorage();
         this.renderEvents();
@@ -1397,6 +1427,37 @@ class HostedBuyerApp {
         this.showToast('Data exported as Excel', 'success');
     }
 
+    /** Merge backup tracking records onto the current event ids, even across profiles. */
+    mergeImportedMyEvents(items) {
+        let skipped = 0;
+        items.forEach(item => {
+            const imported = U.normalizeEvent(item, this.generateId());
+            if (!imported.name) { skipped++; return; }
+
+            const key = this.eventKey(imported.name, imported.country);
+            const canonical = this.events.find(event => event.id === imported.id) ||
+                this.events.find(event => this.eventKey(event.name, event.country) === key);
+            const canonicalId = canonical ? canonical.id : imported.id;
+            const index = this.myEvents.findIndex(record =>
+                record.id === canonicalId || this.eventKey(record.name, record.country) === key
+            );
+            const existing = index >= 0 ? this.myEvents[index] : null;
+            const base = canonical || imported;
+            const tracked = U.normalizeEvent({
+                ...base,
+                status: imported.status || (existing && existing.status) || 'interested',
+                addedDate: (existing && existing.addedDate) || imported.addedDate || new Date().toISOString(),
+                ...(imported.notes !== undefined
+                    ? { notes: imported.notes }
+                    : (existing && existing.notes !== undefined ? { notes: existing.notes } : {}))
+            }, canonicalId);
+
+            if (index > -1) this.myEvents[index] = tracked;
+            else this.myEvents.push(tracked);
+        });
+        return skipped;
+    }
+
     /** JSON import: validates the shape and MERGES (never replaces silently). */
     importJSON(e) {
         const file = e.target.files[0];
@@ -1424,13 +1485,7 @@ class HostedBuyerApp {
 
                 if (data.myEvents !== undefined) {
                     if (!Array.isArray(data.myEvents)) throw new Error('Invalid format: "myEvents" must be an array');
-                    data.myEvents.forEach(item => {
-                        const normalized = U.normalizeEvent(item, this.generateId());
-                        if (!normalized.name) { skipped++; return; }
-                        const index = this.myEvents.findIndex(m => m.id === normalized.id);
-                        if (index > -1) this.myEvents[index] = normalized;
-                        else this.myEvents.push(normalized);
-                    });
+                    skipped += this.mergeImportedMyEvents(data.myEvents);
                 }
 
                 if (data.events === undefined && data.myEvents === undefined) {
@@ -1451,7 +1506,7 @@ class HostedBuyerApp {
     }
 
     /** Import worksheet rows and preserve the exported tracking status. */
-    importExcelRows(rows) {
+    importExcelRows(rows, date1904 = false) {
         let added = 0;
         let updated = 0;
         let skipped = 0;
@@ -1462,8 +1517,8 @@ class HostedBuyerApp {
                 name: row['Event Name'],
                 country: row['Country'],
                 city: row['City'],
-                date: row['Date'],
-                deadline: row['Deadline'] || '',
+                date: U.coerceExcelDateString(row['Date'], date1904),
+                deadline: U.coerceExcelDateString(row['Deadline'], date1904),
                 industry: row['Industry'] || '',
                 organizer: row['Organizer'] || '',
                 benefits: {
@@ -1518,8 +1573,9 @@ class HostedBuyerApp {
                 const workbook = XLSX.read(data, { type: 'array' });
                 const worksheet = workbook.Sheets[workbook.SheetNames[0]];
                 const jsonData = XLSX.utils.sheet_to_json(worksheet);
+                const date1904 = !!(workbook.Workbook && workbook.Workbook.WBProps && workbook.Workbook.WBProps.date1904);
 
-                const { added, updated, skipped } = this.importExcelRows(jsonData);
+                const { added, updated, skipped } = this.importExcelRows(jsonData, date1904);
 
                 this.removePastEvents();
                 this.saveToStorage();
@@ -1546,16 +1602,63 @@ class HostedBuyerApp {
     }
 
     clearDatabase() {
-        if (confirm('Are you sure you want to clear all data? This cannot be undone!')) {
-            this.events = [];
-            this.myEvents = [];
-            this.saveToStorage();
-            this.renderEvents();
-            this.renderMyEvents();
-            this.updateStats();
-            this.updateRegionCounts();
-            this.showToast('Database cleared', 'info');
+        if (!confirm('Are you sure you want to clear all app data and preferences, including saved records, notes, budgets, portfolios, and reminder history? This cannot be undone!')) {
+            return;
         }
+
+        this.events = [];
+        this.myEvents = [];
+
+        const savedManager = typeof window !== 'undefined' ? window.savedManager : null;
+        if (savedManager) {
+            savedManager.savedRecords = [];
+            savedManager.customEvents = [];
+            savedManager.renderSavedRecords();
+        }
+
+        const featuresManager = typeof window !== 'undefined' ? window.featuresManager : null;
+        if (featuresManager) {
+            featuresManager.documentChecklists = {};
+            featuresManager.budgets = {};
+            featuresManager.roiData = {};
+            featuresManager.portfolios = {};
+            featuresManager.weatherCache = {};
+            featuresManager.userPreferences = {
+                passportCountry: 'India',
+                industries: [],
+                preferredRegions: []
+            };
+            featuresManager.loadUserPreferences();
+        }
+
+        // Notification permission belongs to the browser, but per-event delivery
+        // markers are app data and should be cleared with the tracked records.
+        try {
+            if (typeof localStorage !== 'undefined') {
+                for (let i = localStorage.length - 1; i >= 0; i--) {
+                    const key = localStorage.key(i);
+                    if (key && key.startsWith('hb-notified-')) localStorage.removeItem(key);
+                }
+                [
+                    'hostedBuyerEvents', 'myEvents', 'lastUpdated',
+                    'savedRecords', 'customEvents', 'savedRecordsLastUpdate',
+                    'featuresData', 'userPreferences',
+                    'autoRefresh', 'searchMultipleSources', 'searchTimeout'
+                ].forEach(key => localStorage.removeItem(key));
+            }
+        } catch (error) {
+            console.warn('Could not clear app data from localStorage:', error);
+        }
+
+        const lastUpdated = document.getElementById('lastUpdated');
+        if (lastUpdated) lastUpdated.textContent = 'Never';
+
+        this.renderEvents();
+        this.renderMyEvents();
+        this.updateStats();
+        this.updateRegionCounts();
+        this.updateSettingsUI();
+        this.showToast('All app data and preferences cleared', 'info');
     }
 
     /** Loads the built-in, clearly-labelled sample dataset (not a fake online search). */

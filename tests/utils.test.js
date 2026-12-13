@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 
 const {
     escapeHtml, safeUrl, safeMailto, sanitizeId,
-    isValidDateString, coerceDateString, parseDateLocal, toISODate,
+    isValidDateString, coerceDateString, coerceExcelDateString, parseDateLocal, toISODate,
     daysUntil, formatDateLocal, icsDate, escapeICS,
     normalizeCountryName, normalizeEvent
 } = utils;
@@ -79,6 +79,15 @@ describe('date utilities (timezone-safe)', () => {
         expect(coerceDateString(null)).toBe('');
     });
 
+    it('coerces Excel serial dates using either workbook date system', () => {
+        expect(coerceExcelDateString(46450)).toBe('2027-03-04');
+        expect(coerceExcelDateString(44988, true)).toBe('2027-03-04');
+        expect(coerceExcelDateString(60)).toBe('');
+        expect(coerceExcelDateString('2027-03-04')).toBe('2027-03-04');
+        expect(coerceExcelDateString(-1)).toBe('');
+        expect(coerceExcelDateString('not a date')).toBe('');
+    });
+
     it('daysUntil counts whole local days', () => {
         const from = new Date(2026, 0, 1);
         expect(daysUntil('2026-01-08', from)).toBe(7);
@@ -105,8 +114,10 @@ describe('date utilities (timezone-safe)', () => {
 });
 
 describe('escapeICS', () => {
-    it('escapes newlines, commas, semicolons and backslashes per RFC 5545', () => {
+    it('escapes all newline forms, commas, semicolons and backslashes per RFC 5545', () => {
         expect(escapeICS('a,b;c\nd\\e')).toBe('a\\,b\\;c\\nd\\\\e');
+        expect(escapeICS('first\rsecond')).toBe('first\\nsecond');
+        expect(escapeICS('first\r\nsecond')).toBe('first\\nsecond');
     });
 });
 

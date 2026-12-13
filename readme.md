@@ -34,10 +34,10 @@ A Progressive Web App to discover and track hosted buyer events worldwide, desig
 ## Quick start
 
 ```bash
-# Any static file server works. Examples:
-python3 -m http.server 8000
-# or
-npx http-server -p 8000
+# Any static file server works. For example:
+python3 -m http.server 8000 --bind 0.0.0.0
+# or, with Python 3 available:
+npm run serve
 ```
 
 Open `http://localhost:8000` — **`index.html` is the entry point**.
@@ -64,12 +64,13 @@ Netlify, Vercel, Cloudflare Pages, S3… anything that serves static files.
 
 ## Development
 
-Node.js 20 or newer is required for the test tooling.
+Node.js 20 or newer is required for the test tooling. Python 3 is required for the
+optional `npm run serve` helper.
 
 ```bash
-npm install     # dev tooling (vitest)
+npm ci          # install the locked test tooling
 npm test        # run the test suite
-npm run serve   # local static server on :8000
+npm run serve   # Python 3 static server on :8000
 ```
 
 ### Project structure
@@ -85,11 +86,13 @@ npm run serve   # local static server on :8000
 | `notifications.js` | Deadline/reminder notifications |
 | `service-worker.js`, `service-worker-register.js` | PWA offline caching |
 | `manifest.json` | PWA manifest |
-| `tests/` | Vitest unit tests for the pure logic |
+| `tests/` | Vitest unit tests and jsdom browser-DOM flow regressions |
 
 ### Architecture notes
-- Plain ES5-compatible scripts (no build step). Each module attaches its class to
-  `window` and to `module.exports` so the same file runs in the browser and in tests.
+- Plain browser scripts with no build step. The app uses modern JavaScript
+  features (including classes, object spread, async/await, and optional chaining),
+  so use a current evergreen browser. Each module attaches its class to `window`
+  and to `module.exports` so the same file runs in the browser and in tests.
 - All user/imported data is HTML-escaped at render time (`escapeHtml`), URLs are
   restricted to `http(s)` (`safeUrl`), and record ids are sanitized (`sanitizeId`)
   — imported files cannot inject script into the app.
@@ -98,14 +101,24 @@ npm run serve   # local static server on :8000
 
 ## Data & privacy
 
-All data lives in your browser's `localStorage` — there is no backend and nothing
-is uploaded. Export to JSON/Excel for backups; clearing site data removes everything.
+The app has no first-party backend and does not sync your records. App data is stored
+in this browser's `localStorage`; use JSON/Excel exports for backups. Some actions do
+make third-party requests: event discovery sends fixed search queries to Wikipedia
+and DuckDuckGo and uses Wikidata for enrichment; choosing Weather Forecast sends the
+event city to Open-Meteo geocoding, then uses the resulting coordinates and event
+date for weather data. The forecast dialog repeats this disclosure. Avoid requesting
+weather for a private location if you do not want those details sent to Open-Meteo.
+Static libraries and fonts are loaded from jsDelivr. The document checklist stores a
+selected filename only; it does not upload or retain the document contents.
 
 ## Known limitations
 - Online search discovers events from public web sources; hosted-buyer benefits
   (hotel/airfare) are detected from event descriptions and may be incomplete —
   always verify with the organizer before applying.
-- Visa information covers common routes from India and is indicative only.
+- Visa information covers common routes from India and is indicative only. Budget
+  totals are in USD; visa fees listed in other currencies are not converted, so enter
+  their USD equivalent yourself if you include them in the estimate.
+- The document checklist records filenames and status only; it does not store files.
 - Notifications require the browser tab/app to be running (standard web
   notification behaviour without a push server).
 

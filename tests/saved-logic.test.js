@@ -57,6 +57,24 @@ describe('SavedRecordsManager.addRecord', () => {
     });
 });
 
+describe('SavedRecordsManager Excel row normalization', () => {
+    it('converts numeric date serials from Excel instead of storing Date TBA', () => {
+        const mgr = new SavedRecordsManager();
+        const record = mgr.normalizeExcelRow({
+            'Event Name': 'ITB Berlin',
+            Country: 'Germany',
+            City: 'Berlin',
+            'Event Date': 46450,
+            'Registration Deadline': 46419,
+            Hotel: 'Yes',
+            Airfare: 'No'
+        });
+
+        expect(record.date).toBe('2027-03-04');
+        expect(record.deadline).toBe('2027-02-01');
+    });
+});
+
 describe('SavedRecordsManager.normalizeRecord', () => {
     it('strips javascript: URLs', () => {
         const mgr = new SavedRecordsManager();
