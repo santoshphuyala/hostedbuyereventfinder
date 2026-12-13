@@ -195,6 +195,9 @@ class FeaturesManager {
         document.getElementById('checklistEventName').textContent = event.name;
 
         const progressBar = `
+            <div class="alert alert-info py-2">
+                Files are not uploaded or stored by this app; choosing one records only its filename in this checklist.
+            </div>
             <div class="mb-3">
                 <div class="d-flex justify-content-between mb-1">
                     <span>Documents Ready: ${ready}/${total}</span>
@@ -218,7 +221,7 @@ class FeaturesManager {
                                    onchange="featuresManager.toggleDocumentStatus('${esc(eventId)}', ${index})">
                             <label class="form-check-label" for="doc-${esc(eventId)}-${index}">
                                 <strong>${esc(doc.name)}</strong>
-                                ${doc.status === 'uploaded' ? '<span class="badge bg-success ms-2">Uploaded</span>' : ''}
+                                ${doc.status === 'uploaded' ? '<span class="badge bg-success ms-2">Filename recorded</span>' : ''}
                             </label>
                         </div>
                         ${doc.notes ? `<small class="text-muted d-block mt-1">Note: ${esc(doc.notes)}</small>` : ''}
@@ -228,7 +231,7 @@ class FeaturesManager {
                             <i class="bi bi-pencil"></i> Note
                         </button>
                         <button class="btn btn-outline-success" onclick="featuresManager.uploadDocument('${esc(eventId)}', ${index})">
-                            <i class="bi bi-upload"></i> Upload
+                            <i class="bi bi-file-earmark-text"></i> Record filename
                         </button>
                     </div>
                 </div>
@@ -277,7 +280,7 @@ class FeaturesManager {
 
                 const event = this.getEvent(eventId);
                 this.renderDocumentChecklist(eventId, event);
-                this.showToast(`📄 ${file.name} uploaded!`, 'success');
+                this.showToast(`Filename recorded: ${file.name}. The file contents were not saved.`, 'info');
             }
         };
         input.click();
@@ -546,27 +549,47 @@ class FeaturesManager {
         const event = this.getEvent(eventId);
         if (!event) return;
 
-        // Initialize budget if not exists
+        // Initialize all editable cost values in USD. Non-USD visa fees are
+        // shown separately in their native currency and are not added blindly.
         if (!this.budgets[eventId]) {
             const visaInfo = this.getVisaInfo(this.userPreferences.passportCountry, event.country);
-            const visaFee = visaInfo.required ? this.parseFee(visaInfo.fee) : 0;
+            const visaFeeUSD = visaInfo.required ? this.parseFee(visaInfo.fee) : 0;
 
             this.budgets[eventId] = {
-                visa: visaFee,
+                currency: 'USD',
+                visa: visaFeeUSD,
                 insurance: 30,
                 localTransport: 50,
                 meals: 100,
                 miscellaneous: 50,
                 customItems: []
             };
+        } else if (!this.budgets[eventId].currency) {
+            // Older builds parsed the numeric part of any visa fee as dollars.
+            // If the stored value is still exactly that generated default, reset
+            // it so a EUR/AED/THB amount is not silently counted as USD.
+            const visaInfo = this.getVisaInfo(this.userPreferences.passportCountry, event.country);
+            const legacyAmount = String(visaInfo.fee || '').match(/[\d,]+/);
+            if (visaInfo.required && !this.isUSDFee(visaInfo.fee) && legacyAmount &&
+                Number(this.budgets[eventId].visa) === Number(legacyAmount[0].replace(/,/g, ''))) {
+                this.budgets[eventId].visa = 0;
+            }
+            this.budgets[eventId].currency = 'USD';
+            this.saveToStorage();
         }
 
         this.renderBudgetCalculator(eventId, event);
     }
 
+    /** Whether a fee is explicitly denominated in US dollars. */
+    isUSDFee(feeStr) {
+        return /^\s*(?:\$|USD\b)/i.test(String(feeStr || ''));
+    }
+
+    /** Parse only explicitly USD-denominated fees; never strip other currency units. */
     parseFee(feeStr) {
-        const match = String(feeStr || '').match(/[\d,]+/);
-        return match ? parseInt(match[0].replace(',', ''), 10) : 0;
+        const match = String(feeStr || '').match(/^\s*(?:\$|USD\b)\s*([\d,]+(?:\.\d+)?)/i);
+        return match ? parseFloat(match[1].replace(/,/g, '')) : 0;
     }
 
     budgetTotal(eventId) {
@@ -581,6 +604,10 @@ class FeaturesManager {
         if (!budget) return;
         const total = this.budgetTotal(eventId);
         const esc = U.escapeHtml;
+        const visaInfo = this.getVisaInfo(this.userPreferences.passportCountry, event.country);
+        const visaFeeNote = visaInfo.required && !this.isUSDFee(visaInfo.fee)
+            ? `<small class="form-text text-muted">Visa guidance lists ${esc(visaInfo.fee)}. No currency conversion is applied; enter the USD equivalent above if you want it included.</small>`
+            : '';
 
         const modal = document.getElementById('budgetCalculatorModal');
         document.getElementById('budgetEventName').textContent = event.name;
@@ -596,10 +623,11 @@ class FeaturesManager {
             </div>
 
             <div class="mb-3">
-                <h6>Your Estimated Costs</h6>
+                <h6>Your Estimated Costs (USD)</h6>
+                ${visaFeeNote}
                 <table class="table table-sm">
                     <tr>
-                        <td>Visa Fees</td>
+                        <td>Visa Fees (USD)</td>
                         <td>
                             <input type="number" class="form-control form-control-sm" value="${budget.visa}"
                                    onchange="featuresManager.updateBudgetItem('${esc(eventId)}', 'visa', this.value)">
@@ -653,7 +681,7 @@ class FeaturesManager {
             </div>
 
             <div class="alert alert-primary">
-                <h5 class="mb-0">💰 Total Estimated Budget: <strong>$${total}</strong></h5>
+                <h5 class="mb-0">💰 Total Estimated Budget: <strong>USD ${total}</strong></h5>
             </div>
 
             <div class="mt-3">
@@ -682,7 +710,7 @@ class FeaturesManager {
         if (!this.budgets[eventId]) return;
         const name = prompt('Item name:');
         if (name) {
-            const amount = parseFloat(prompt('Amount ($):')) || 0;
+            const amount = parseFloat(prompt('Amount (USD):')) || 0;
             this.budgets[eventId].customItems.push({ name: String(name).slice(0, 100), amount });
             this.saveToStorage();
 
@@ -746,18 +774,18 @@ class FeaturesManager {
 
             y += 6;
             doc.setFont(undefined, 'bold');
-            doc.text('Your estimated costs:', 14, y);
+            doc.text('Your estimated costs (USD):', 14, y);
             doc.setFont(undefined, 'normal');
             y += 8;
             rows.forEach(([label, amount]) => {
                 doc.text(String(label), 18, y);
-                doc.text('$' + amount, 120, y);
+                doc.text('USD ' + amount, 120, y);
                 y += 7;
                 if (y > 275) { doc.addPage(); y = 20; }
             });
             y += 6;
             doc.setFont(undefined, 'bold');
-            doc.text('Total estimated budget: $' + total, 14, y);
+            doc.text('Total estimated budget: USD ' + total, 14, y);
 
             doc.save(`budget-${String(event.name).replace(/[^a-z0-9]/gi, '_').slice(0, 40)}.pdf`);
             this.showToast('📄 Budget PDF downloaded.', 'success');
@@ -826,7 +854,7 @@ class FeaturesManager {
             </div>
 
             <div class="mb-3">
-                <label class="form-label">Revenue Generated ($)</label>
+                <label class="form-label">Revenue Generated (USD)</label>
                 <input type="number" class="form-control" value="${roi.revenueGenerated}"
                        onchange="featuresManager.updateROI('${esc(eventId)}', 'revenueGenerated', this.value)">
             </div>
@@ -840,7 +868,7 @@ class FeaturesManager {
             <div class="row">
                 <div class="col-md-6">
                     <div class="alert alert-info">
-                        <strong>Total Investment:</strong> $${totalCost}
+                        <strong>Total Investment:</strong> USD ${totalCost}
                     </div>
                 </div>
                 <div class="col-md-6">
@@ -853,8 +881,8 @@ class FeaturesManager {
             ${roi.revenueGenerated > 0 ? `
                 <div class="alert alert-success">
                     <h5>🎉 Success!</h5>
-                    <p class="mb-0">You generated <strong>$${roi.revenueGenerated}</strong> from an investment of <strong>$${totalCost}</strong></p>
-                    <p class="mb-0">Net Profit: <strong>$${roi.revenueGenerated - totalCost}</strong></p>
+                    <p class="mb-0">You generated <strong>USD ${roi.revenueGenerated}</strong> from an investment of <strong>USD ${totalCost}</strong></p>
+                    <p class="mb-0">Net Profit: <strong>USD ${roi.revenueGenerated - totalCost}</strong></p>
                 </div>
             ` : ''}
         `;
@@ -1226,14 +1254,11 @@ class FeaturesManager {
             passportSelect.value = this.userPreferences.passportCountry;
         }
 
-        this.userPreferences.industries.forEach(industry => {
-            const checkbox = document.querySelector('input[name="userIndustries"][value="' + U.escapeHtml(industry) + '"]');
-            if (checkbox) checkbox.checked = true;
+        document.querySelectorAll('input[name="userIndustries"]').forEach(checkbox => {
+            checkbox.checked = this.userPreferences.industries.includes(checkbox.value);
         });
-
-        this.userPreferences.preferredRegions.forEach(region => {
-            const checkbox = document.querySelector('input[name="userRegions"][value="' + U.escapeHtml(region) + '"]');
-            if (checkbox) checkbox.checked = true;
+        document.querySelectorAll('input[name="userRegions"]').forEach(checkbox => {
+            checkbox.checked = this.userPreferences.preferredRegions.includes(checkbox.value);
         });
     }
 

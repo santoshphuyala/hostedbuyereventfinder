@@ -1,5 +1,5 @@
 import EventSearchEngine from '../event-search.js';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 const getSampleEvents = EventSearchEngine.getSampleEvents;
 const engine = new EventSearchEngine();
@@ -52,6 +52,36 @@ describe('detectBenefits', () => {
         const b = engine.detectBenefits('A large trade fair for the travel industry.');
         expect(b.hotel).toBe(false);
         expect(b.airfare).toBe(false);
+    });
+
+    it('does not treat excluded or merely mentioned benefits as complimentary', () => {
+        expect(engine.detectBenefits('No complimentary accommodation or airfare is provided.'))
+            .toEqual({ hotel: false, airfare: false });
+        expect(engine.detectBenefits('Airfare is not covered for hosted buyers.').airfare).toBe(false);
+        expect(engine.detectBenefits('Hosted buyer programme does not include accommodation.').hotel).toBe(false);
+        expect(engine.detectBenefits('Hotel and airfare are available at a discounted rate.'))
+            .toEqual({ hotel: false, airfare: false });
+        expect(engine.detectBenefits('Hotel is not free, and flights are not included.'))
+            .toEqual({ hotel: false, airfare: false });
+        expect(engine.detectBenefits('Neither lodging nor airfare is included.'))
+            .toEqual({ hotel: false, airfare: false });
+        expect(engine.detectBenefits('The hotel offers free breakfast and wifi.').hotel).toBe(false);
+        expect(engine.detectBenefits('Free registration and hotel details are listed.').hotel).toBe(false);
+        expect(engine.detectBenefits('Hotel rooms are provided at a reduced rate.').hotel).toBe(false);
+        expect(engine.detectBenefits('Discounted hotel rooms are provided.').hotel).toBe(false);
+    });
+
+    it('recognizes an affirmative benefit shared by a coordinated item list', () => {
+        expect(engine.detectBenefits('Hotel and airfare are provided to hosted buyers.'))
+            .toEqual({ hotel: true, airfare: true });
+        expect(engine.detectBenefits('Free hotel and airfare are included for buyers.'))
+            .toEqual({ hotel: true, airfare: true });
+        expect(engine.detectBenefits('Hotel rooms are provided to qualified buyers.').hotel).toBe(true);
+        expect(engine.detectBenefits('The hosted buyer programme includes accommodation.').hotel).toBe(true);
+        expect(engine.detectBenefits('Complimentary hotel accommodation and return flights are included.'))
+            .toEqual({ hotel: true, airfare: true });
+        expect(engine.detectBenefits('The hotel offers free breakfast, but flights are complimentary.'))
+            .toEqual({ hotel: false, airfare: true });
     });
 });
 
@@ -160,6 +190,32 @@ describe('filterEventsByRegion', () => {
         expect(engine.filterEventsByRegion(events, 'rest-world').map(e => e.name)).toEqual(['D']);
         expect(engine.filterEventsByRegion(events, 'all').length).toBe(4);
         expect(engine.filterEventsByRegion([{ name: 'X', country: 'Afghanistan' }], 'south-asia').length).toBe(1);
+    });
+});
+
+describe('search source preferences', () => {
+    it('uses Wikipedia only when multiple sources are disabled', async () => {
+        const search = new EventSearchEngine();
+        search.checkConnection = vi.fn().mockResolvedValue(true);
+        search.searchWikipedia = vi.fn().mockResolvedValue([]);
+        search.searchDuckDuckGo = vi.fn().mockResolvedValue([]);
+
+        await search.searchEvents({ multipleSources: false });
+
+        expect(search.searchWikipedia).toHaveBeenCalledOnce();
+        expect(search.searchDuckDuckGo).not.toHaveBeenCalled();
+    });
+
+    it('uses both sources by default', async () => {
+        const search = new EventSearchEngine();
+        search.checkConnection = vi.fn().mockResolvedValue(true);
+        search.searchWikipedia = vi.fn().mockResolvedValue([]);
+        search.searchDuckDuckGo = vi.fn().mockResolvedValue([]);
+
+        await search.searchEvents();
+
+        expect(search.searchWikipedia).toHaveBeenCalledOnce();
+        expect(search.searchDuckDuckGo).toHaveBeenCalledOnce();
     });
 });
 

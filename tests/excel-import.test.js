@@ -29,6 +29,16 @@ describe('Excel status round-tripping', () => {
         expect(app.myEvents[0].status).toBe('applied');
     });
 
+    it('converts Excel date serials in event and deadline cells', () => {
+        const app = new HostedBuyerApp();
+        const result = app.importExcelRows([row({ Date: 46450, Deadline: 46419, Status: 'applied' })]);
+
+        expect(result).toEqual({ added: 1, updated: 0, skipped: 0 });
+        expect(app.events[0].date).toBe('2027-03-04');
+        expect(app.events[0].deadline).toBe('2027-02-01');
+        expect(app.myEvents[0].date).toBe('2027-03-04');
+    });
+
     it('updates an existing tracked status when a workbook is reimported', () => {
         const app = new HostedBuyerApp();
         app.importExcelRows([row({ Status: 'interested' })]);

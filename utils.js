@@ -53,6 +53,34 @@ function coerceDateString(value) {
     return '';
 }
 
+/**
+ * Convert an Excel 1900/1904 date serial to a local-calendar YYYY-MM-DD value.
+ * Kept separate from coerceDateString so ordinary numeric event fields are not
+ * accidentally interpreted as dates.
+ */
+function coerceExcelDateString(value, date1904) {
+    const dateString = coerceDateString(value);
+    if (dateString) return dateString;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '';
+
+    const wholeDays = Math.floor(value);
+    if (!date1904 && wholeDays === 60) return ''; // Excel's fictitious 1900-02-29
+    const millisecondsPerDay = 86400000;
+    let epoch = date1904
+        ? Date.UTC(1904, 0, 1)
+        : Date.UTC(1899, 11, 30);
+
+    // Excel's 1900 date system includes the fictitious 1900-02-29. Serials
+    // below 60 need a one-day adjustment; serials from 60 onward use the
+    // conventional 1899-12-30 epoch. Current event dates are in the latter range.
+    if (!date1904 && wholeDays < 60) epoch += millisecondsPerDay;
+
+    const date = new Date(epoch + wholeDays * millisecondsPerDay);
+    if (isNaN(date.getTime())) return '';
+    const iso = date.toISOString().slice(0, 10);
+    return isValidDateString(iso) ? iso : '';
+}
+
 /** Parse 'YYYY-MM-DD' as a LOCAL date (UTC parsing shifts the day in many timezones). */
 function parseDateLocal(dateString) {
     const str = coerceDateString(dateString);
@@ -103,7 +131,8 @@ function icsDate(dateString) {
 function escapeICS(text) {
     return String(text === undefined || text === null ? '' : text)
         .replace(/\\/g, '\\\\')
-        .replace(/\r?\n/g, '\\n')
+        // RFC 5545 property values escape CRLF, LF, and lone CR line breaks.
+        .replace(/\r\n|\r|\n/g, '\\n')
         .replace(/,/g, '\\,')
         .replace(/;/g, '\\;');
 }
@@ -202,6 +231,7 @@ const HB_UTILS = {
     sanitizeId,
     isValidDateString,
     coerceDateString,
+    coerceExcelDateString,
     parseDateLocal,
     toISODate,
     startOfLocalDay,

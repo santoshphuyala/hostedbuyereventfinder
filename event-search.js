@@ -111,7 +111,8 @@ class EventSearchEngine {
     async searchEvents(options = {}) {
         const {
             region = 'all',
-            timeout = 30000
+            timeout = 30000,
+            multipleSources = true
         } = options;
 
         const isOnline = await this.checkConnection();
@@ -120,10 +121,9 @@ class EventSearchEngine {
         }
 
         const queries = this.buildQueries(region);
-        const results = await Promise.allSettled([
-            this.searchWikipedia(queries, timeout),
-            this.searchDuckDuckGo(queries, timeout)
-        ]);
+        const sourceRequests = [this.searchWikipedia(queries, timeout)];
+        if (multipleSources) sourceRequests.push(this.searchDuckDuckGo(queries, timeout));
+        const results = await Promise.allSettled(sourceRequests);
 
         const failures = results.filter(r => r.status === 'rejected');
         let candidates = [];
@@ -132,7 +132,7 @@ class EventSearchEngine {
         });
 
         if (candidates.length === 0) {
-            if (failures.length === 2) {
+            if (failures.length === results.length) {
                 throw new Error('All online sources failed. Please try again later.');
             }
             return [];
@@ -435,14 +435,58 @@ class EventSearchEngine {
         return U.toISODate(date);
     }
 
-    /** Heuristic benefit detection from real page text (pure). */
+    /** Detect only explicit, affirmative support; bare mentions are not benefits. */
     detectBenefits(text) {
-        const source = String(text || '');
-        const hotel = /\b(complimentary|free|covered|sponsored|provided|full)\s+(hotel|accommodation|lodging|stay)\b/i.test(source) ||
-            /\bhosted buyer\b[\s\S]{0,200}\b(accommodation|hotel|lodging)\b/i.test(source);
-        const airfare = /\b(complimentary|free|covered|sponsored|provided|return|full)\s+(air\s?fare|flights?|air travel|air tickets?)\b/i.test(source) ||
-            /\bair\s?fare\b/i.test(source);
-        return { hotel, airfare };
+        const clauses = String(text || '')
+            .split(/[.!?;\r\n]|\b(?:but|however|whereas|although)\b/i)
+            .map(clause => clause.trim())
+            .filter(Boolean);
+        const supportWords = '(?:complimentary|free|covered|sponsored|provided|supplied|included|includes?|funded|paid|reimbursed)';
+        const hotelPattern = '(?:hotels?(?:\\s+(?:accommodations?|rooms?|lodgings?|stays?))?|accommodations?|lodgings?|stays?)';
+        const airfarePattern = '(?:air\\s?fares?|air travel|flights?|air tickets?)';
+        const allBenefitItems = `(?:${hotelPattern}|${airfarePattern})`;
+        const prefixModifiers = '(?:return|round|trip|international|overnight|one|two|three|\\d+|nights?|to|for|the|hosted|qualified|eligible|buyers?)';
+        const listItemPattern = `(?:[\\s-]+${prefixModifiers}){0,3}[\\s-]+\\b${allBenefitItems}\\b`;
+        const supportedListPrefix = new RegExp(
+            `\\b${supportWords}\\b${listItemPattern}(?:\\s*(?:,|and|or|&)${listItemPattern}){0,2}`,
+            'i'
+        );
+
+        const isProvided = (itemPattern) => {
+            // Post-positive cues must attach to the benefit itself. Avoid broad
+            // proximity such as "the hotel offers free breakfast".
+            const positiveSuffix = new RegExp(
+                `\\b${itemPattern}\\b(?:[\\s-]+(?:is|are|was|were|will\\s+be|has\\s+been|have\\s+been|fully|partly)){0,2}[\\s-]+\\b${supportWords}\\b`,
+                'i'
+            );
+            const sharedSuffix = new RegExp(
+                `\\b${itemPattern}\\b(?:\\s*(?:,|and|or|&)${listItemPattern}){0,2}(?:\\s+(?:is|are|was|were|will\\s+be|has\\s+been|have\\s+been))?\\s+\\b${supportWords}\\b`,
+                'i'
+            );
+            const hostedBuyerReceives = new RegExp(
+                `\\b(?:hosted|qualified|eligible)\\s+buyers?\\b[\\s\\S]{0,80}\\b(?:receive|receives)\\b[\\s\\S]{0,35}\\b${itemPattern}\\b`,
+                'i'
+            );
+            const negative = new RegExp(
+                `\\b(?:no|neither|nor|without|not(?!\\s+only)|never|excluding|excluded|unavailable|does\\s+not|doesn't|is\\s+not|isn't|are\\s+not|aren't|will\\s+not|won't)\\b(?:[\\s-]+\\w+){0,6}[\\s-]+\\b${itemPattern}\\b` +
+                `|\\b${itemPattern}\\b(?:[\\s-]+\\w+){0,5}\\s+\\b(?:not|never|isn't|aren't|wasn't|weren't|excluded|unavailable)\\b(?:[\\s-]+\\w+){0,2}\\s+\\b${supportWords}\\b` +
+                `|\\b(?:discount(?:ed)?|subsidized|at\\s+(?:a\\s+)?(?:special|reduced|discounted)\\s+rate)\\b[\\s\\S]{0,50}\\b${itemPattern}\\b` +
+                `|\\b${itemPattern}\\b[\\s\\S]{0,50}\\b(?:discount(?:ed)?|subsidized|at\\s+(?:a\\s+)?(?:special|reduced|discounted)\\s+rate|own\\s+expense|self[- ]funded|paid\\s+by\\s+(?:the\\s+)?(?:buyer|attendee|traveler))\\b`,
+                'i'
+            );
+            return clauses.some(clause => {
+                const prefixMatch = supportedListPrefix.exec(clause);
+                const positivePrefix = prefixMatch && new RegExp(`\\b${itemPattern}\\b`, 'i').test(prefixMatch[0]);
+                const positive = !!positivePrefix || positiveSuffix.test(clause) ||
+                    sharedSuffix.test(clause) || hostedBuyerReceives.test(clause);
+                return positive && !negative.test(clause);
+            });
+        };
+
+        return {
+            hotel: isProvided(hotelPattern),
+            airfare: isProvided(airfarePattern)
+        };
     }
 
     detectIndustry(text) {

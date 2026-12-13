@@ -31,6 +31,18 @@ describe('calendar export', () => {
     });
 });
 
+describe('budget currency handling', () => {
+    it('parses only explicit USD visa fees instead of stripping other currency symbols', () => {
+        const manager = new FeaturesManager();
+        expect(manager.parseFee('$160')).toBe(160);
+        expect(manager.parseFee('$1,250.50')).toBe(1250.5);
+        expect(manager.parseFee('USD 325.75')).toBe(325.75);
+        expect(manager.parseFee('€80')).toBe(0);
+        expect(manager.parseFee('AED 300')).toBe(0);
+        expect(manager.parseFee('Varies')).toBe(0);
+    });
+});
+
 describe('portfolio photo storage limits', () => {
     it('caps aggregate base64 photo data before localStorage is used', () => {
         const manager = new FeaturesManager();
