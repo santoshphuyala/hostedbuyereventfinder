@@ -1450,6 +1450,61 @@ class HostedBuyerApp {
         reader.readAsText(file);
     }
 
+    /** Import worksheet rows and preserve the exported tracking status. */
+    importExcelRows(rows) {
+        let added = 0;
+        let updated = 0;
+        let skipped = 0;
+        const validStatuses = new Set(['interested', 'applied', 'confirmed', 'completed', 'rejected']);
+
+        rows.forEach(row => {
+            const result = this.upsertEvent({
+                name: row['Event Name'],
+                country: row['Country'],
+                city: row['City'],
+                date: row['Date'],
+                deadline: row['Deadline'] || '',
+                industry: row['Industry'] || '',
+                organizer: row['Organizer'] || '',
+                benefits: {
+                    hotel: String(row['Hotel']).toLowerCase() === 'yes',
+                    airfare: String(row['Airfare']).toLowerCase() === 'yes'
+                },
+                website: row['Website'] || '',
+                registrationUrl: row['Registration Link'] || '',
+                email: row['Email'] || '',
+                phone: row['Phone'] || '',
+                documents: row['Documents'] || '',
+                source: 'import'
+            });
+            if (result === 'added') added++;
+            else if (result === 'updated') updated++;
+            else skipped++;
+
+            const event = this.events.find(item =>
+                this.eventKey(item.name, item.country) ===
+                this.eventKey(row['Event Name'], U.normalizeCountryName(row['Country'])));
+            if (!event) return;
+
+            const trackedIndex = this.myEvents.findIndex(item => item.id === event.id);
+            const status = String(row['Status'] || '').trim().toLowerCase();
+            if (validStatuses.has(status)) {
+                const existing = trackedIndex >= 0 ? this.myEvents[trackedIndex] : null;
+                const trackedEvent = U.normalizeEvent({
+                    ...event,
+                    status,
+                    addedDate: existing ? existing.addedDate : new Date().toISOString()
+                }, event.id);
+                if (trackedIndex >= 0) this.myEvents[trackedIndex] = trackedEvent;
+                else this.myEvents.push(trackedEvent);
+            } else if (status === 'not interested' && trackedIndex >= 0) {
+                this.myEvents.splice(trackedIndex, 1);
+            }
+        });
+
+        return { added, updated, skipped };
+    }
+
     /** Excel import: normalizes rows and skips duplicates instead of piling them up. */
     importExcel(e) {
         const file = e.target.files[0];
@@ -1464,38 +1519,13 @@ class HostedBuyerApp {
                 const worksheet = workbook.Sheets[workbook.SheetNames[0]];
                 const jsonData = XLSX.utils.sheet_to_json(worksheet);
 
-                let added = 0;
-                let updated = 0;
-                let skipped = 0;
-
-                jsonData.forEach(row => {
-                    const result = this.upsertEvent({
-                        name: row['Event Name'],
-                        country: row['Country'],
-                        city: row['City'],
-                        date: row['Date'],
-                        deadline: row['Deadline'] || '',
-                        industry: row['Industry'] || '',
-                        organizer: row['Organizer'] || '',
-                        benefits: {
-                            hotel: row['Hotel'] === 'Yes',
-                            airfare: row['Airfare'] === 'Yes'
-                        },
-                        website: row['Website'] || '',
-                        registrationUrl: row['Registration Link'] || '',
-                        email: row['Email'] || '',
-                        phone: row['Phone'] || '',
-                        documents: row['Documents'] || '',
-                        source: 'import'
-                    });
-                    if (result === 'added') added++;
-                    else if (result === 'updated') updated++;
-                    else skipped++;
-                });
+                const { added, updated, skipped } = this.importExcelRows(jsonData);
 
                 this.removePastEvents();
                 this.saveToStorage();
                 this.renderEvents();
+                this.renderMyEvents();
+                this.updateStats();
                 this.updateRegionCounts();
                 this.showToast(`Excel import complete: ${added} added, ${updated} updated${skipped ? `, ${skipped} skipped` : ''}`, 'success');
             } catch (error) {

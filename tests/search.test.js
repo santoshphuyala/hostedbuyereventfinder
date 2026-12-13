@@ -32,6 +32,13 @@ describe('extractDateFromText', () => {
     it('returns null when no date information exists', () => {
         expect(engine.extractDateFromText('A trade fair with hosted buyers.', new Date(2026, 0, 1))).toBe(null);
     });
+
+    it('rejects impossible stated dates instead of normalizing into another month', () => {
+        expect(engine.extractDateFromText('The event is February 30, 2027.', new Date(2026, 0, 1))).toBe(null);
+        expect(engine.extractDateFromText('The event is 31 February 2027.', new Date(2026, 0, 1))).toBe(null);
+        expect(engine.extractDateFromText('The event is February 29, 2028.', new Date(2026, 0, 1)).date).toBe('2028-02-29');
+        expect(engine.extractDateFromText('The event is February 29, 2027.', new Date(2026, 0, 1))).toBe(null);
+    });
 });
 
 describe('detectBenefits', () => {

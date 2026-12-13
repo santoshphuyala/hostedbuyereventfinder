@@ -65,10 +65,14 @@ class FeaturesManager {
                 roiData: this.roiData,
                 portfolios: this.portfolios
             };
-            localStorage.setItem('featuresData', JSON.stringify(data));
+            // Persist the small preferences record first so a quota failure on the
+            // larger feature payload does not leave a newly-added photo untracked.
             localStorage.setItem('userPreferences', JSON.stringify(this.userPreferences));
+            localStorage.setItem('featuresData', JSON.stringify(data));
+            return true;
         } catch (error) {
             console.warn('Could not persist features data (storage may be full):', error);
+            return false;
         }
     }
 
@@ -90,69 +94,57 @@ class FeaturesManager {
     }
 
     // ===== FEATURE 1: CALENDAR EXPORT =====
+    /** Build a standards-compliant all-day event and optional deadline ICS file. */
+    buildCalendarContent(event) {
+        const esc = U.escapeICS;
+        const startDate = U.icsDate(event.date);
+        if (!startDate) return '';
+
+        const nextDay = (dateString) => {
+            const date = U.parseDateLocal(dateString);
+            if (!date) return '';
+            date.setDate(date.getDate() + 1);
+            return U.icsDate(U.toISODate(date));
+        };
+        const endDate = nextDay(event.date);
+        const deadlineDate = event.deadline ? U.icsDate(event.deadline) : '';
+        const deadlineEndDate = deadlineDate ? nextDay(event.deadline) : '';
+        const dtStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+        const eventBlock = (summary, description, start, end, alarmDays, url = '') =>
+            `BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:${start}\r\nDTEND;VALUE=DATE:${end}\r\nDTSTAMP:${dtStamp}\r\nSUMMARY:${esc(summary)}\r\nDESCRIPTION:${esc(description)}\r\nLOCATION:${esc(event.city)}${event.city && event.country ? ', ' : ''}${esc(event.country)}\r\n${url ? `URL:${esc(url)}\r\n` : ''}STATUS:CONFIRMED\r\nSEQUENCE:0\r\nBEGIN:VALARM\r\nTRIGGER:-P${alarmDays}D\r\nDESCRIPTION:${esc(summary)}\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT`;
+
+        const blocks = [eventBlock(
+            event.name,
+            `${event.description || 'Hosted Buyer Event'}\n\nOrganizer: ${event.organizer || 'N/A'}\n\nBenefits: ${event.benefits.hotel ? 'Hotel ' : ''}${event.benefits.airfare ? 'Airfare' : ''}\n\nWebsite: ${event.website || 'N/A'}\n\nRegistration: ${event.registrationUrl || 'N/A'}`,
+            startDate,
+            endDate,
+            7,
+            U.safeUrl(event.website) || U.safeUrl(event.registrationUrl)
+        )];
+
+        if (deadlineDate) {
+            blocks.push(eventBlock(
+                'Registration Deadline: ' + event.name,
+                'Last day to register for ' + event.name,
+                deadlineDate,
+                deadlineEndDate,
+                3
+            ));
+        }
+
+        return `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Hosted Buyer Event Finder//EN\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\nX-WR-CALNAME:${esc(event.name)}\r\n${blocks.join('\r\n')}\r\nEND:VCALENDAR`;
+    }
+
     exportToCalendar(eventId) {
         const event = this.getEvent(eventId);
         if (!event) return;
 
-        const esc = U.escapeICS;
-        const startDate = U.icsDate(event.date);
-        const endDate = startDate;
-        const deadlineDate = event.deadline ? U.icsDate(event.deadline) : '';
-
-        if (!startDate) {
+        const content = this.buildCalendarContent(event);
+        if (!content) {
             this.showToast('This event has no valid date to export.', 'warning');
             return;
         }
-
-        const icsContent = `BEGIN:VCALENDAR\r
-VERSION:2.0\r
-PRODID:-//Hosted Buyer Event Finder//EN\r
-CALSCALE:GREGORIAN\r
-METHOD:PUBLISH\r
-X-WR-CALNAME:${esc(event.name)}\r
-X-WR-TIMEZONE:UTC\r
-BEGIN:VEVENT\r
-DTSTART;VALUE=DATE:${startDate}\r
-DTEND;VALUE=DATE:${endDate}\r
-DTSTAMP;VALUE=DATE:${U.icsDate(new Date().toISOString())}\r
-SUMMARY:${esc(event.name)}\r
-DESCRIPTION:${esc(event.description || 'Hosted Buyer Event')}\\n\\nOrganizer: ${esc(event.organizer || 'N/A')}\\n\\nBenefits: ${event.benefits.hotel ? 'Hotel ' : ''}${event.benefits.airfare ? 'Airfare' : ''}\\n\\nWebsite: ${esc(event.website || 'N/A')}\\n\\nRegistration: ${esc(event.registrationUrl || 'N/A')}\r
-LOCATION:${esc(event.city)}${event.city && event.country ? ', ' : ''}${esc(event.country)}\r
-URL:${esc(U.safeUrl(event.website) || U.safeUrl(event.registrationUrl) || '')}\r
-STATUS:CONFIRMED\r
-SEQUENCE:0\r
-BEGIN:VALARM\r
-TRIGGER:-P7D\r
-DESCRIPTION:Event in 7 days\r
-ACTION:DISPLAY\r
-END:VALARM\r
-END:VEVENT`;
-
-        // Add deadline reminder if exists
-        if (deadlineDate) {
-            const deadlineICS = `\r
-BEGIN:VEVENT\r
-DTSTART;VALUE=DATE:${deadlineDate}\r
-DTEND;VALUE=DATE:${deadlineDate}\r
-DTSTAMP;VALUE=DATE:${U.icsDate(new Date().toISOString())}\r
-SUMMARY:${esc('Registration Deadline: ' + event.name)}\r
-DESCRIPTION:${esc('Last day to register for ' + event.name)}\r
-LOCATION:${esc(event.city)}${event.city && event.country ? ', ' : ''}${esc(event.country)}\r
-STATUS:CONFIRMED\r
-BEGIN:VALARM\r
-TRIGGER:-P3D\r
-DESCRIPTION:Deadline in 3 days!\r
-ACTION:DISPLAY\r
-END:VALARM\r
-END:VEVENT`;
-
-            const finalICS = icsContent + deadlineICS + '\r\nEND:VCALENDAR';
-            this.downloadICS(finalICS, event.name);
-        } else {
-            const finalICS = icsContent + '\r\nEND:VCALENDAR';
-            this.downloadICS(finalICS, event.name);
-        }
-
+        this.downloadICS(content, event.name);
         this.showToast('📅 Calendar event created! Open with your calendar app.', 'success');
     }
 
@@ -914,7 +906,7 @@ END:VEVENT`;
             <div class="mb-3">
                 <label class="btn btn-primary">
                     <i class="bi bi-camera"></i> Upload Photos
-                    <input type="file" accept="image/*" multiple style="display: none;"
+                    <input type="file" accept="image/jpeg,image/png,image/webp" multiple style="display: none;"
                            onchange="featuresManager.uploadPortfolioPhotos('${esc(eventId)}', this.files)">
                 </label>
             </div>
@@ -967,21 +959,50 @@ END:VEVENT`;
         bsModal.show();
     }
 
+    canStorePortfolioPhoto(dataUrl) {
+        const existingLength = Object.values(this.portfolios).reduce((total, portfolio) =>
+            total + (Array.isArray(portfolio.photos) ? portfolio.photos.reduce((sum, photo) =>
+                sum + String(photo.url || '').length, 0) : 0), 0);
+        // Keep base64 photo data below 2 MiB, leaving room in localStorage for
+        // the rest of the app's feature state and other saved records.
+        return existingLength + String(dataUrl || '').length <= 2 * 1024 * 1024;
+    }
+
     uploadPortfolioPhotos(eventId, files) {
         if (!this.portfolios[eventId]) return;
-        for (let file of files) {
+        const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+        const maxFileSize = 1024 * 1024;
+
+        for (const file of files) {
+            if (!allowedTypes.has(file.type) || file.size > maxFileSize) {
+                this.showToast('Choose a PNG, JPEG, or WebP image under 1 MiB.', 'warning');
+                continue;
+            }
+
             const reader = new FileReader();
             reader.onload = (e) => {
-                this.portfolios[eventId].photos.push({
-                    url: e.target.result,
+                const dataUrl = String(e.target.result || '');
+                if (!this.canStorePortfolioPhoto(dataUrl)) {
+                    this.showToast('Portfolio photo storage limit reached. Delete photos before adding more.', 'warning');
+                    return;
+                }
+
+                const photo = {
+                    url: dataUrl,
                     name: file.name,
                     uploadedAt: new Date().toISOString()
-                });
-                this.saveToStorage();
+                };
+                this.portfolios[eventId].photos.push(photo);
+                if (!this.saveToStorage()) {
+                    const index = this.portfolios[eventId].photos.indexOf(photo);
+                    if (index >= 0) this.portfolios[eventId].photos.splice(index, 1);
+                    this.showToast('Could not save this photo; browser storage is full.', 'warning');
+                }
 
                 const event = this.getEvent(eventId);
                 this.renderEventPortfolio(eventId, event);
             };
+            reader.onerror = () => this.showToast('Could not read the selected photo.', 'warning');
             reader.readAsDataURL(file);
         }
     }
