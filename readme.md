@@ -42,8 +42,11 @@ npx http-server -p 8000
 
 Open `http://localhost:8000` — **`index.html` is the entry point**.
 
-The app also works when opened as `file://`, except for the service worker
-(install/offline caching), which browsers only allow over http(s).
+For full functionality, serve the app over HTTP or HTTPS. Opening `index.html`
+directly with `file://` is not supported for online search: browsers commonly
+block the app's same-origin connectivity check and service workers require a
+secure origin. Use the local server above for search, installation, and offline
+caching; do not rely on browser-specific `file://` storage behavior.
 
 ## Hosting
 
@@ -61,9 +64,11 @@ Netlify, Vercel, Cloudflare Pages, S3… anything that serves static files.
 
 ## Development
 
+Node.js 20 or newer is required for the test tooling.
+
 ```bash
 npm install     # dev tooling (vitest)
-npm test        # run the test suite (50 tests)
+npm test        # run the test suite
 npm run serve   # local static server on :8000
 ```
 

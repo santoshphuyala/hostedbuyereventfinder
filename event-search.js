@@ -399,17 +399,20 @@ class EventSearchEngine {
         // "4-7 March 2026" / "4 to 7 March 2026" / "4 March 2026"
         let m = source.match(new RegExp('(\\d{1,2})(?:\\s*(?:-|–|to)\\s*\\d{1,2})?\\s+' + MONTH_PATTERN + '\\s+(20\\d{2})', 'i'));
         if (m) {
-            return { date: this.composeDate(MONTHS[m[2].toLowerCase()], Number(m[1]), Number(m[3])), estimated: false };
+            const date = this.composeDate(MONTHS[m[2].toLowerCase()], Number(m[1]), Number(m[3]));
+            return date ? { date, estimated: false } : null;
         }
         // "March 4-7, 2026" / "March 4, 2026"
         m = source.match(new RegExp(MONTH_PATTERN + '\\s+(\\d{1,2})(?:\\s*(?:-|–|to)\\s*\\d{1,2})?,?\\s+(20\\d{2})', 'i'));
         if (m) {
-            return { date: this.composeDate(MONTHS[m[1].toLowerCase()], Number(m[2]), Number(m[3])), estimated: false };
+            const date = this.composeDate(MONTHS[m[1].toLowerCase()], Number(m[2]), Number(m[3]));
+            return date ? { date, estimated: false } : null;
         }
         // "March 2026" (year stated, day estimated)
         m = source.match(new RegExp(MONTH_PATTERN + '\\s+(20\\d{2})', 'i'));
         if (m) {
-            return { date: this.composeDate(MONTHS[m[1].toLowerCase()], 15, Number(m[2])), estimated: true };
+            const date = this.composeDate(MONTHS[m[1].toLowerCase()], 15, Number(m[2]));
+            return date ? { date, estimated: true } : null;
         }
         // "held annually in March" / "every March" / "in March" with no year:
         // roll forward to the next occurrence of that month.
@@ -417,13 +420,19 @@ class EventSearchEngine {
         if (m) {
             const month = MONTHS[m[1].toLowerCase()];
             const year = (month >= currentMonth) ? currentYear : currentYear + 1;
-            return { date: this.composeDate(month, 15, year), estimated: true };
+            const date = this.composeDate(month, 15, year);
+            return date ? { date, estimated: true } : null;
         }
         return null;
     }
 
     composeDate(month, day, year) {
-        return U.toISODate(new Date(year, month, Math.min(Math.max(day, 1), 31)));
+        if (!Number.isInteger(month) || month < 0 || month > 11 ||
+            !Number.isInteger(day) || day < 1 || day > 31 ||
+            !Number.isInteger(year) || year < 1) return '';
+        const date = new Date(year, month, day);
+        if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day) return '';
+        return U.toISODate(date);
     }
 
     /** Heuristic benefit detection from real page text (pure). */
