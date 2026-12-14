@@ -5,7 +5,7 @@
  * (e.g. https://user.github.io/repo/) - absolute '/...' paths break
  * GitHub Pages project sites.
  */
-const CACHE_NAME = 'hosted-buyer-v4';
+const CACHE_NAME = 'hosted-buyer-v5';
 const APP_SHELL = [
     './',
     './index.html',

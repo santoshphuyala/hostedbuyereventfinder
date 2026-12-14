@@ -169,19 +169,15 @@ class HostedBuyerApp {
         const icon = document.getElementById('refreshIcon');
         const text = document.getElementById('refreshText');
         const loading = document.getElementById('loadingIndicator');
+        const onlineCount = document.getElementById('onlineEventCount');
 
-        // Check connection
-        const isOnline = await this.checkConnectionStatus();
-        if (!isOnline) {
-            this.showToast('No internet connection. Please check your network.', 'danger');
-            return;
-        }
-
-        // Start loading
+        // Start feedback immediately and let the actual API requests determine
+        // connectivity; the same-origin status probe must not gate online search.
         if (btn) btn.disabled = true;
         if (icon) icon.classList.add('rotating');
         if (text) text.textContent = 'Searching...';
         if (loading) loading.classList.remove('d-none');
+        if (onlineCount) onlineCount.textContent = 'Contacting online search sources...';
 
         try {
             const newEvents = await this.searchEngine.searchEvents({
@@ -206,14 +202,19 @@ class HostedBuyerApp {
             this.renderEvents();
             this.updateRegionCounts();
 
-            const summary = `${newEvents.length} events found online - ${added} new added${updated ? `, ${updated} updated` : ''}`;
-            const onlineCount = document.getElementById('onlineEventCount');
+            const summary = newEvents.length === 0
+                ? 'No upcoming events with verifiable dates were found. Try another region or search source.'
+                : `${newEvents.length} events found online - ${added} new added${updated ? `, ${updated} updated` : ''}`;
             if (onlineCount) onlineCount.textContent = summary;
             this.showToast(summary, added > 0 ? 'success' : 'info');
 
         } catch (error) {
+            const message = error && error.message
+                ? error.message
+                : 'Online search failed. Check your connection and try again.';
             console.error('Search error:', error);
-            this.showToast(error.message || 'Failed to search online. Showing cached events.', 'warning');
+            if (onlineCount) onlineCount.textContent = message;
+            this.showToast(message, 'warning');
         } finally {
             if (btn) btn.disabled = false;
             if (icon) icon.classList.remove('rotating');

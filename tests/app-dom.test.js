@@ -174,6 +174,26 @@ describe('browser DOM flows', () => {
         });
     });
 
+    it('surfaces online-source failures and restores the Search Online controls', async () => {
+        const document = mountPage();
+        const app = new HostedBuyerApp();
+        const message = 'Wikipedia search failed (network/CORS request blocked). Check your connection or try again later.';
+        app.searchEngine = { searchEvents: vi.fn().mockRejectedValue(new Error(message)) };
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        app.checkConnectionStatus = vi.fn().mockResolvedValue(false);
+        app.showToast = vi.fn();
+
+        await app.refreshOnlineEvents();
+
+        expect(document.getElementById('onlineEventCount').textContent).toBe(message);
+        expect(app.searchEngine.searchEvents).toHaveBeenCalledOnce();
+        expect(app.showToast).toHaveBeenCalledWith(message, 'warning');
+        expect(app.checkConnectionStatus).not.toHaveBeenCalled();
+        expect(document.getElementById('refreshOnlineBtn').disabled).toBe(false);
+        expect(document.getElementById('refreshText').textContent).toBe('Search Online');
+        expect(document.getElementById('loadingIndicator').classList.contains('d-none')).toBe(true);
+    });
+
     it('imports a JSON backup and links tracking status to the local canonical event', async () => {
         const document = mountPage();
         vi.stubGlobal('FileReader', dom.window.FileReader);

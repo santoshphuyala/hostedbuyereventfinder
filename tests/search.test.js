@@ -217,6 +217,99 @@ describe('search source preferences', () => {
         expect(search.searchWikipedia).toHaveBeenCalledOnce();
         expect(search.searchDuckDuckGo).toHaveBeenCalledOnce();
     });
+
+    it('does not let a failed same-origin probe block working search APIs', async () => {
+        const search = new EventSearchEngine();
+        const year = new Date().getFullYear() + 2;
+        search.checkConnection = vi.fn().mockResolvedValue(false);
+        search.searchWikipedia = vi.fn().mockResolvedValue([{
+            name: 'Future Hosted Buyer Fair',
+            text: `A hosted buyer trade fair in Kathmandu, Nepal on March 4, ${year}.`,
+            url: 'https://example.org/fair',
+            foundVia: 'Wikipedia',
+            wikibaseId: null
+        }]);
+
+        const events = await search.searchEvents({ multipleSources: false });
+
+        expect(events).toHaveLength(1);
+        expect(events[0].name).toBe('Future Hosted Buyer Fair');
+        expect(search.checkConnection).not.toHaveBeenCalled();
+    });
+
+    it('reports a useful error when every request to Wikipedia fails', async () => {
+        const search = new EventSearchEngine();
+        search.fetchJson = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+
+        await expect(search.searchWikipedia(['query one', 'query two'], 1000))
+            .rejects.toThrow(/Wikipedia search failed \(network\/CORS request blocked\)/);
+    });
+
+    it('reports MediaWiki API errors returned with a successful HTTP status', async () => {
+        const search = new EventSearchEngine();
+        search.fetchJson = vi.fn().mockResolvedValue({ error: { code: 'cirrussearch-too-busy' } });
+
+        await expect(search.searchWikipedia(['query one'], 1000))
+            .rejects.toThrow(/Wikipedia search failed \(API cirrussearch-too-busy\)/);
+    });
+
+    it('reports a source-specific HTTP error when every DuckDuckGo request fails', async () => {
+        const search = new EventSearchEngine();
+        search.fetchJson = vi.fn().mockRejectedValue(new Error('HTTP 429 for https://api.duckduckgo.com/'));
+
+        await expect(search.searchDuckDuckGo(['query'], 1000))
+            .rejects.toThrow(/DuckDuckGo search failed \(HTTP 429\)/);
+    });
+
+    it('recognizes DuckDuckGo\'s offline test response as a source failure', async () => {
+        const search = new EventSearchEngine();
+        search.fetchJson = vi.fn().mockResolvedValue({
+            Heading: '',
+            RelatedTopics: [],
+            meta: { id: 'just_another_test', production_state: 'offline' }
+        });
+
+        await expect(search.searchDuckDuckGo(['query'], 1000))
+            .rejects.toThrow(/DuckDuckGo search failed.*offline test response/);
+    });
+
+    it('reports all failed sources when no source can provide candidates', async () => {
+        const search = new EventSearchEngine();
+        search.checkConnection = vi.fn().mockResolvedValue(false);
+        search.searchWikipedia = vi.fn().mockRejectedValue(new Error('Wikipedia is blocked'));
+        search.searchDuckDuckGo = vi.fn().mockRejectedValue(new Error('DuckDuckGo is unavailable'));
+
+        await expect(search.searchEvents()).rejects.toThrow(/Wikipedia is blocked.*DuckDuckGo is unavailable/);
+        expect(search.searchWikipedia).toHaveBeenCalledOnce();
+        expect(search.searchDuckDuckGo).toHaveBeenCalledOnce();
+        expect(search.checkConnection).not.toHaveBeenCalled();
+    });
+
+    it('surfaces a partial Wikipedia outage when no query produced results', async () => {
+        const search = new EventSearchEngine();
+        search.fetchJson = vi.fn()
+            .mockResolvedValueOnce({ query: { pages: [] } })
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+        await expect(search.searchWikipedia(['query one', 'query two'], 1000))
+            .rejects.toThrow(/Wikipedia search failed \(network\/CORS request blocked\)/);
+    });
+
+    it('keeps partial Wikipedia results when only some queries fail', async () => {
+        const search = new EventSearchEngine();
+        search.fetchJson = vi.fn()
+            .mockResolvedValueOnce({ query: { pages: [{
+                title: 'Hosted Buyer Fair',
+                extract: 'Hosted buyer fair with international trade visitors and an annual program.',
+                fullurl: 'https://example.org/fair'
+            }] } })
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+        const candidates = await search.searchWikipedia(['query one', 'query two'], 1000);
+
+        expect(candidates).toHaveLength(1);
+        expect(candidates[0].name).toBe('Hosted Buyer Fair');
+    });
 });
 
 describe('getSampleEvents', () => {
