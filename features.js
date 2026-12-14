@@ -4,7 +4,7 @@
  * Designed by Santosh Phuyal
  */
 
-const U = (typeof module !== 'undefined' && module.exports)
+const FEATURES_UTILS = (typeof module !== 'undefined' && module.exports)
     ? require('./utils.js')
     : (typeof window !== 'undefined' ? window : {});
 
@@ -96,18 +96,18 @@ class FeaturesManager {
     // ===== FEATURE 1: CALENDAR EXPORT =====
     /** Build a standards-compliant all-day event and optional deadline ICS file. */
     buildCalendarContent(event) {
-        const esc = U.escapeICS;
-        const startDate = U.icsDate(event.date);
+        const esc = FEATURES_UTILS.escapeICS;
+        const startDate = FEATURES_UTILS.icsDate(event.date);
         if (!startDate) return '';
 
         const nextDay = (dateString) => {
-            const date = U.parseDateLocal(dateString);
+            const date = FEATURES_UTILS.parseDateLocal(dateString);
             if (!date) return '';
             date.setDate(date.getDate() + 1);
-            return U.icsDate(U.toISODate(date));
+            return FEATURES_UTILS.icsDate(FEATURES_UTILS.toISODate(date));
         };
         const endDate = nextDay(event.date);
-        const deadlineDate = event.deadline ? U.icsDate(event.deadline) : '';
+        const deadlineDate = event.deadline ? FEATURES_UTILS.icsDate(event.deadline) : '';
         const deadlineEndDate = deadlineDate ? nextDay(event.deadline) : '';
         const dtStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
         const eventBlock = (summary, description, start, end, alarmDays, url = '') =>
@@ -119,7 +119,7 @@ class FeaturesManager {
             startDate,
             endDate,
             7,
-            U.safeUrl(event.website) || U.safeUrl(event.registrationUrl)
+            FEATURES_UTILS.safeUrl(event.website) || FEATURES_UTILS.safeUrl(event.registrationUrl)
         )];
 
         if (deadlineDate) {
@@ -189,7 +189,7 @@ class FeaturesManager {
         const total = checklist.length;
         const ready = checklist.filter(d => d.status === 'ready' || d.status === 'uploaded').length;
         const percentage = total > 0 ? Math.round((ready / total) * 100) : 0;
-        const esc = U.escapeHtml;
+        const esc = FEATURES_UTILS.escapeHtml;
 
         const modal = document.getElementById('documentChecklistModal');
         document.getElementById('checklistEventName').textContent = event.name;
@@ -326,15 +326,15 @@ class FeaturesManager {
     /** Open-Meteo: free, keyless, CORS-enabled. Forecast when close, climatology when far. */
     async fetchRealWeather(city, date) {
         if (!city) throw new Error('No city');
-        const target = U.parseDateLocal(date) || U.startOfLocalDay(new Date());
-        const dayCountdown = Math.round((target - U.startOfLocalDay(new Date())) / 86400000);
+        const target = FEATURES_UTILS.parseDateLocal(date) || FEATURES_UTILS.startOfLocalDay(new Date());
+        const dayCountdown = Math.round((target - FEATURES_UTILS.startOfLocalDay(new Date())) / 86400000);
 
         const geoUrl = 'https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=' + encodeURIComponent(city);
         const geo = await (await fetch(geoUrl)).json();
         const place = geo.results && geo.results[0];
         if (!place) throw new Error('City not found');
 
-        const targetISO = U.toISODate(target);
+        const targetISO = FEATURES_UTILS.toISODate(target);
         const params = `latitude=${place.latitude}&longitude=${place.longitude}&timezone=auto`;
 
         if (dayCountdown >= 0 && dayCountdown <= 15) {
@@ -359,7 +359,7 @@ class FeaturesManager {
         const year = target.getFullYear();
         const samples = [];
         for (const pastYear of [year - 1, year - 2]) {
-            const start = U.toISODate(new Date(pastYear, target.getMonth(), target.getDate()));
+            const start = FEATURES_UTILS.toISODate(new Date(pastYear, target.getMonth(), target.getDate()));
             const url = `https://archive-api.open-meteo.com/v1/archive?${params}&start_date=${start}&end_date=${start}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum`;
             try {
                 const data = await (await fetch(url)).json();
@@ -391,7 +391,7 @@ class FeaturesManager {
 
     /** Clearly-labelled seasonal estimate used only when the network is unavailable. */
     generateEstimateWeather(city, date) {
-        const month = (U.parseDateLocal(date) || new Date()).getMonth();
+        const month = (FEATURES_UTILS.parseDateLocal(date) || new Date()).getMonth();
         const seasons = {
             'New Delhi': { temp: [15, 20, 28, 35, 38, 35, 30, 28, 28, 25, 18, 15], desc: ['Clear', 'Sunny', 'Hot', 'Very Hot', 'Extreme Heat', 'Monsoon', 'Rainy', 'Humid', 'Pleasant', 'Cool', 'Cold', 'Cold'] },
             'Dubai': { temp: [20, 22, 26, 30, 35, 38, 40, 40, 36, 32, 26, 22], desc: ['Sunny', 'Sunny', 'Hot', 'Very Hot', 'Extreme', 'Extreme', 'Extreme', 'Extreme', 'Hot', 'Warm', 'Pleasant', 'Sunny'] },
@@ -422,7 +422,7 @@ class FeaturesManager {
     }
 
     displayWeather(eventId, weather) {
-        const esc = U.escapeHtml;
+        const esc = FEATURES_UTILS.escapeHtml;
         const weatherDiv = document.getElementById('weatherContent');
         if (weatherDiv) {
             weatherDiv.innerHTML = `
@@ -445,7 +445,7 @@ class FeaturesManager {
         if (!event) return;
 
         const visaInfo = this.getVisaInfo(this.userPreferences.passportCountry, event.country);
-        const esc = U.escapeHtml;
+        const esc = FEATURES_UTILS.escapeHtml;
 
         const modal = document.getElementById('visaRequirementsModal');
         document.getElementById('visaEventName').textContent = event.name;
@@ -495,8 +495,8 @@ class FeaturesManager {
                         ${(visaInfo.documents || []).map(doc => `<li>${esc(doc)}</li>`).join('')}
                     </ul>
 
-                    ${U.safeUrl(visaInfo.applyUrl) ? `
-                        <a href="${esc(U.safeUrl(visaInfo.applyUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
+                    ${FEATURES_UTILS.safeUrl(visaInfo.applyUrl) ? `
+                        <a href="${esc(FEATURES_UTILS.safeUrl(visaInfo.applyUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
                             <i class="bi bi-link-45deg"></i> Apply for Visa
                         </a>
                     ` : ''}
@@ -603,7 +603,7 @@ class FeaturesManager {
         const budget = this.budgets[eventId];
         if (!budget) return;
         const total = this.budgetTotal(eventId);
-        const esc = U.escapeHtml;
+        const esc = FEATURES_UTILS.escapeHtml;
         const visaInfo = this.getVisaInfo(this.userPreferences.passportCountry, event.country);
         const visaFeeNote = visaInfo.required && !this.isUSDFee(visaInfo.fee)
             ? `<small class="form-text text-muted">Visa guidance lists ${esc(visaInfo.fee)}. No currency conversion is applied; enter the USD equivalent above if you want it included.</small>`
@@ -824,7 +824,7 @@ class FeaturesManager {
         if (!roi) return;
         const totalCost = this.budgetTotal(eventId);
         const roiPercentage = totalCost > 0 ? Math.round(((roi.revenueGenerated - totalCost) / totalCost) * 100) : 0;
-        const esc = U.escapeHtml;
+        const esc = FEATURES_UTILS.escapeHtml;
 
         const modal = document.getElementById('roiTrackerModal');
         document.getElementById('roiEventName').textContent = event.name;
@@ -925,7 +925,7 @@ class FeaturesManager {
     renderEventPortfolio(eventId, event) {
         const portfolio = this.portfolios[eventId];
         if (!portfolio) return;
-        const esc = U.escapeHtml;
+        const esc = FEATURES_UTILS.escapeHtml;
 
         const modal = document.getElementById('eventPortfolioModal');
         document.getElementById('portfolioEventName').textContent = event.name;
@@ -1162,7 +1162,7 @@ class FeaturesManager {
 
             // Events with upcoming deadlines get priority
             if (event.deadline) {
-                const daysToDeadline = U.daysUntil(event.deadline);
+                const daysToDeadline = FEATURES_UTILS.daysUntil(event.deadline);
                 if (daysToDeadline !== null && daysToDeadline > 0 && daysToDeadline <= 30) score += 15;
             }
 
@@ -1190,7 +1190,7 @@ class FeaturesManager {
 
         if (!container) return;
 
-        const esc = U.escapeHtml;
+        const esc = FEATURES_UTILS.escapeHtml;
 
         if (recommendations.length === 0) {
             container.innerHTML = '<p class="text-muted">No recommendations available. Search for events first.</p>';
@@ -1287,7 +1287,7 @@ class FeaturesManager {
     }
 
     formatDate(dateString) {
-        return U.formatDateLocal(dateString);
+        return FEATURES_UTILS.formatDateLocal(dateString);
     }
 
     showToast(message, type = 'info') {

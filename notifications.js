@@ -7,7 +7,7 @@
  * `actions` option), and falls back to the page-context API otherwise.
  */
 
-const U = (typeof module !== 'undefined' && module.exports)
+const NOTIFICATIONS_UTILS = (typeof module !== 'undefined' && module.exports)
     ? require('./utils.js')
     : (typeof window !== 'undefined' ? window : {});
 
@@ -133,12 +133,12 @@ class NotificationsManager {
     checkDeadlines() {
         if (this.permission !== 'granted') return;
 
-        const today = U.startOfLocalDay(new Date());
+        const today = NOTIFICATIONS_UTILS.startOfLocalDay(new Date());
 
         this.trackedEvents().forEach(event => {
             // Deadline alerts at 7, 3 and 1 day before the deadline
             if (event.deadline) {
-                const daysUntilDeadline = U.daysUntil(event.deadline, today);
+                const daysUntilDeadline = NOTIFICATIONS_UTILS.daysUntil(event.deadline, today);
 
                 if ([7, 3, 1].includes(daysUntilDeadline)) {
                     const notifiedKey = `hb-notified-deadline-${event.id}-${daysUntilDeadline}`;
@@ -150,7 +150,7 @@ class NotificationsManager {
             }
 
             // Event reminder 3 days before the event
-            const daysUntilEvent = U.daysUntil(event.date, today);
+            const daysUntilEvent = NOTIFICATIONS_UTILS.daysUntil(event.date, today);
 
             if (daysUntilEvent === 3) {
                 const notifiedKey = `hb-notified-event-${event.id}`;
