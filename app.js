@@ -30,14 +30,9 @@ class HostedBuyerApp {
         this.updateStats();
         this.updateRegionCounts();
 
-        // Respect the user's auto-refresh preference on every app launch.
-        if (this.shouldAutoRefreshOnLaunch()) {
-            setTimeout(() => this.refreshOnlineEvents(), 1000);
-        }
-    }
-
-    shouldAutoRefreshOnLaunch() {
-        return localStorage.getItem('autoRefresh') !== 'false';
+        // Refresh online on every launch; stored events remain visible while the
+        // live sources are checked in the background.
+        setTimeout(() => this.refreshOnlineEvents(), 1000);
     }
 
     // Connection Management
@@ -68,6 +63,44 @@ class HostedBuyerApp {
         if (lastUpdated) {
             document.getElementById('lastUpdated').textContent = this.formatDateTime(lastUpdated);
         }
+        this.renderLastOnlineFetch();
+    }
+
+    renderLastOnlineFetch() {
+        let timestamp = '';
+        let status = '';
+        try {
+            timestamp = localStorage.getItem('lastOnlineFetchAt') || '';
+            status = localStorage.getItem('lastOnlineFetchStatus') || '';
+        } catch (error) {
+            console.warn('Could not read the last online fetch record:', error);
+        }
+
+        const timestampElement = document.getElementById('lastOnlineFetchAt');
+        const statusElement = document.getElementById('lastOnlineFetchStatus');
+        if (timestampElement) {
+            timestampElement.textContent = timestamp ? (this.formatDateTime(timestamp) || 'Unknown') : 'Never';
+        }
+        if (statusElement) {
+            statusElement.textContent = status || 'No online search has been attempted yet';
+        }
+    }
+
+    recordLastOnlineFetch(status, timestamp = new Date().toISOString()) {
+        const safeStatus = String(status || '').slice(0, 500);
+        try {
+            localStorage.setItem('lastOnlineFetchAt', timestamp);
+            localStorage.setItem('lastOnlineFetchStatus', safeStatus);
+        } catch (error) {
+            console.warn('Could not save the last online fetch record:', error);
+        }
+
+        const timestampElement = document.getElementById('lastOnlineFetchAt');
+        const statusElement = document.getElementById('lastOnlineFetchStatus');
+        if (timestampElement) {
+            timestampElement.textContent = this.formatDateTime(timestamp) || 'Unknown';
+        }
+        if (statusElement) statusElement.textContent = safeStatus;
     }
 
     readStorageList(key) {
@@ -178,6 +211,8 @@ class HostedBuyerApp {
         if (text) text.textContent = 'Searching...';
         if (loading) loading.classList.remove('d-none');
         if (onlineCount) onlineCount.textContent = 'Contacting online search sources...';
+        const onlineFetchStartedAt = new Date().toISOString();
+        this.recordLastOnlineFetch('Searching online sources...', onlineFetchStartedAt);
 
         try {
             const newEvents = await this.searchEngine.searchEvents({
@@ -206,6 +241,7 @@ class HostedBuyerApp {
                 ? 'No upcoming events with verifiable dates were found. Try another region or search source.'
                 : `${newEvents.length} events found online - ${added} new added${updated ? `, ${updated} updated` : ''}`;
             if (onlineCount) onlineCount.textContent = summary;
+            this.recordLastOnlineFetch(summary, onlineFetchStartedAt);
             this.showToast(summary, added > 0 ? 'success' : 'info');
 
         } catch (error) {
@@ -214,6 +250,7 @@ class HostedBuyerApp {
                 : 'Online search failed. Check your connection and try again.';
             console.error('Search error:', error);
             if (onlineCount) onlineCount.textContent = message;
+            this.recordLastOnlineFetch(`Failed: ${message}`, onlineFetchStartedAt);
             this.showToast(message, 'warning');
         } finally {
             if (btn) btn.disabled = false;
@@ -315,9 +352,6 @@ class HostedBuyerApp {
         document.getElementById('testConnectionBtn').addEventListener('click', () => this.testConnection());
 
         // Settings
-        document.getElementById('autoRefresh').addEventListener('change', (e) => {
-            localStorage.setItem('autoRefresh', e.target.checked);
-        });
         document.getElementById('searchMultipleSources').addEventListener('change', (e) => {
             localStorage.setItem('searchMultipleSources', e.target.checked);
         });
@@ -395,7 +429,6 @@ class HostedBuyerApp {
         document.getElementById('pastEvents').textContent = pastEvents;
 
         // Load settings
-        document.getElementById('autoRefresh').checked = localStorage.getItem('autoRefresh') !== 'false';
         document.getElementById('searchMultipleSources').checked = localStorage.getItem('searchMultipleSources') !== 'false';
         document.getElementById('searchTimeout').value = localStorage.getItem('searchTimeout') || 30;
     }
@@ -1642,6 +1675,7 @@ class HostedBuyerApp {
                 }
                 [
                     'hostedBuyerEvents', 'myEvents', 'lastUpdated',
+                    'lastOnlineFetchAt', 'lastOnlineFetchStatus',
                     'savedRecords', 'customEvents', 'savedRecordsLastUpdate',
                     'featuresData', 'userPreferences',
                     'autoRefresh', 'searchMultipleSources', 'searchTimeout'
@@ -1653,6 +1687,7 @@ class HostedBuyerApp {
 
         const lastUpdated = document.getElementById('lastUpdated');
         if (lastUpdated) lastUpdated.textContent = 'Never';
+        this.renderLastOnlineFetch();
 
         this.renderEvents();
         this.renderMyEvents();

@@ -163,15 +163,29 @@ describe('HostedBuyerApp.upsertEvent (search merge)', () => {
     });
 });
 
-describe('HostedBuyerApp.shouldAutoRefreshOnLaunch', () => {
-    afterEach(() => vi.unstubAllGlobals());
+describe('HostedBuyerApp.init online refresh', () => {
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
 
-    it('defaults to enabled but respects an explicit opt-out', () => {
+    it('always schedules an online refresh, ignoring the legacy opt-out setting', () => {
+        vi.useFakeTimers();
+        const storage = { getItem: vi.fn(key => key === 'autoRefresh' ? 'false' : null) };
+        vi.stubGlobal('localStorage', storage);
+        vi.stubGlobal('EventSearchEngine', class {});
+
         const app = new HostedBuyerApp();
-        vi.stubGlobal('localStorage', { getItem: () => null });
-        expect(app.shouldAutoRefreshOnLaunch()).toBe(true);
-        vi.stubGlobal('localStorage', { getItem: key => key === 'autoRefresh' ? 'false' : null });
-        expect(app.shouldAutoRefreshOnLaunch()).toBe(false);
+        ['loadFromStorage', 'setupEventListeners', 'renderEvents', 'updateStats', 'updateRegionCounts']
+            .forEach(method => { app[method] = vi.fn(); });
+        app.refreshOnlineEvents = vi.fn();
+
+        app.init();
+        expect(storage.getItem).not.toHaveBeenCalled();
+        expect(app.refreshOnlineEvents).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(1000);
+        expect(app.refreshOnlineEvents).toHaveBeenCalledOnce();
     });
 });
 
@@ -184,6 +198,8 @@ describe('HostedBuyerApp.clearDatabase', () => {
             ['hostedBuyerEvents', '[{}]'],
             ['myEvents', '[{}]'],
             ['lastUpdated', 'yesterday'],
+            ['lastOnlineFetchAt', '2026-12-01T12:00:00.000Z'],
+            ['lastOnlineFetchStatus', 'Old fetch result'],
             ['savedRecords', '[{}]'],
             ['customEvents', '[{}]'],
             ['savedRecordsLastUpdate', 'yesterday'],
@@ -197,6 +213,7 @@ describe('HostedBuyerApp.clearDatabase', () => {
         const storage = {
             get length() { return values.size; },
             key: index => [...values.keys()][index] || null,
+            getItem: key => values.has(key) ? values.get(key) : null,
             removeItem: key => values.delete(key)
         };
         const savedManager = {
@@ -238,8 +255,8 @@ describe('HostedBuyerApp.clearDatabase', () => {
         expect(featuresManager.portfolios).toEqual({});
         expect(featuresManager.userPreferences).toEqual({ passportCountry: 'India', industries: [], preferredRegions: [] });
         expect(values.has('hb-notified-deadline-event_1-7')).toBe(false);
-        ['hostedBuyerEvents', 'myEvents', 'lastUpdated', 'savedRecords', 'customEvents',
-            'savedRecordsLastUpdate', 'featuresData', 'userPreferences'].forEach(key => {
+        ['hostedBuyerEvents', 'myEvents', 'lastUpdated', 'lastOnlineFetchAt', 'lastOnlineFetchStatus',
+            'savedRecords', 'customEvents', 'savedRecordsLastUpdate', 'featuresData', 'userPreferences'].forEach(key => {
             expect(values.has(key)).toBe(false);
         });
         expect(values.has('autoRefresh')).toBe(false);

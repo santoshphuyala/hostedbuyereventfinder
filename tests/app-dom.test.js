@@ -36,6 +36,19 @@ describe('browser DOM flows', () => {
         vi.unstubAllGlobals();
     });
 
+    it('shows the persisted last online fetch record when Discover opens', () => {
+        const document = mountPage();
+        localStorage.setItem('lastOnlineFetchAt', '2026-12-01T12:00:00.000Z');
+        localStorage.setItem('lastOnlineFetchStatus', 'Previous search: 2 events found');
+
+        const app = new HostedBuyerApp();
+        app.loadFromStorage();
+
+        expect(document.getElementById('lastOnlineFetchAt').textContent).not.toBe('Never');
+        expect(document.getElementById('lastOnlineFetchStatus').textContent)
+            .toBe('Previous search: 2 events found');
+    });
+
     it('opens details for a tracked past event from the My Events card', () => {
         const document = mountPage();
         const app = new HostedBuyerApp();
@@ -71,7 +84,9 @@ describe('browser DOM flows', () => {
     it('clears all stores and search preferences through the Settings button', () => {
         const document = mountPage();
         const storage = dom.window.localStorage;
-        storage.setItem('autoRefresh', 'false');
+        storage.setItem('autoRefresh', 'false'); // legacy key from older app versions
+        storage.setItem('lastOnlineFetchAt', '2026-12-01T12:00:00.000Z');
+        storage.setItem('lastOnlineFetchStatus', 'Previous search: 2 events found');
         storage.setItem('searchMultipleSources', 'false');
         storage.setItem('searchTimeout', '90');
         storage.setItem('hostedBuyerEvents', '[{}]');
@@ -129,6 +144,7 @@ describe('browser DOM flows', () => {
         });
         [
             'hostedBuyerEvents', 'myEvents', 'lastUpdated',
+            'lastOnlineFetchAt', 'lastOnlineFetchStatus',
             'savedRecords', 'customEvents', 'savedRecordsLastUpdate',
             'featuresData', 'userPreferences', 'hb-notified-deadline-event_1-7'
         ].forEach(key => expect(storage.getItem(key)).toBeNull());
@@ -139,8 +155,11 @@ describe('browser DOM flows', () => {
         expect(document.getElementById('ind-trade').checked).toBe(false);
         expect(document.getElementById('reg-uae').checked).toBe(false);
         expect(document.getElementById('userPassportCountry').value).toBe('India');
-        expect(document.getElementById('autoRefresh').checked).toBe(true);
+        expect(document.getElementById('autoRefresh')).toBeNull();
         expect(document.getElementById('searchMultipleSources').checked).toBe(true);
+        expect(document.getElementById('lastOnlineFetchAt').textContent).toBe('Never');
+        expect(document.getElementById('lastOnlineFetchStatus').textContent)
+            .toBe('No online search has been attempted yet');
         expect(document.getElementById('lastUpdated').textContent).toBe('Never');
     });
 
@@ -156,9 +175,6 @@ describe('browser DOM flows', () => {
         app.showToast = vi.fn();
         app.setupEventListeners();
 
-        const autoRefresh = document.getElementById('autoRefresh');
-        autoRefresh.checked = false;
-        autoRefresh.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
         const multipleSources = document.getElementById('searchMultipleSources');
         multipleSources.checked = false;
         multipleSources.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
@@ -167,8 +183,6 @@ describe('browser DOM flows', () => {
 
         await app.refreshOnlineEvents();
 
-        expect(localStorage.getItem('autoRefresh')).toBe('false');
-        expect(app.shouldAutoRefreshOnLaunch()).toBe(false);
         expect(localStorage.getItem('searchMultipleSources')).toBe('false');
         expect(searchEngine.searchEvents).toHaveBeenCalledWith({
             region: 'all', timeout: 45000, multipleSources: false
@@ -187,6 +201,10 @@ describe('browser DOM flows', () => {
         await app.refreshOnlineEvents();
 
         expect(document.getElementById('onlineEventCount').textContent).toBe(message);
+        expect(document.getElementById('lastOnlineFetchAt').textContent).not.toBe('Never');
+        expect(document.getElementById('lastOnlineFetchStatus').textContent).toBe(`Failed: ${message}`);
+        expect(localStorage.getItem('lastOnlineFetchAt')).toBeTruthy();
+        expect(localStorage.getItem('lastOnlineFetchStatus')).toBe(`Failed: ${message}`);
         expect(app.searchEngine.searchEvents).toHaveBeenCalledOnce();
         expect(app.showToast).toHaveBeenCalledWith(message, 'warning');
         expect(app.checkConnectionStatus).not.toHaveBeenCalled();
