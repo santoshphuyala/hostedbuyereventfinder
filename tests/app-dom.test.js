@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import HostedBuyerApp from '../app.js';
+import EventSearchEngine from '../event-search.js';
 import SavedRecordsManager from '../saved.js';
 import FeaturesManager from '../features.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,9 +11,9 @@ const pageHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 describe('browser DOM flows', () => {
     let dom;
 
-    const mountPage = () => {
+    const mountPage = (url = 'https://example.test/') => {
         dom = new JSDOM(pageHtml, {
-            url: 'https://example.test/',
+            url,
             // Enable the page's inline button handlers; external scripts are not loaded.
             runScripts: 'dangerously'
         });
@@ -192,6 +193,38 @@ describe('browser DOM flows', () => {
         expect(document.getElementById('refreshOnlineBtn').disabled).toBe(false);
         expect(document.getElementById('refreshText').textContent).toBe('Search Online');
         expect(document.getElementById('loadingIndicator').classList.contains('d-none')).toBe(true);
+    });
+
+    it('starts absolute online-source requests from the Search Online button on a project path', async () => {
+        const document = mountPage('https://example.test/hostedbuyereventfinder/#');
+        const fetchMock = vi.fn(async url => ({
+            ok: true,
+            json: async () => String(url).startsWith('https://api.duckduckgo.com/')
+                ? { Heading: '', RelatedTopics: [], meta: { id: 'just_another_test', production_state: 'offline' } }
+                : { query: { pages: [] } }
+        }));
+        vi.stubGlobal('fetch', fetchMock);
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        const app = new HostedBuyerApp();
+        app.searchEngine = new EventSearchEngine();
+        app.checkConnectionStatus = vi.fn().mockResolvedValue(false);
+        app.showToast = vi.fn();
+        app.setupEventListeners();
+
+        document.getElementById('refreshOnlineBtn').click();
+
+        await vi.waitFor(() => {
+            expect(document.getElementById('onlineEventCount').textContent)
+                .toContain('DuckDuckGo search failed');
+        });
+
+        const requestedUrls = fetchMock.mock.calls.map(([url]) => String(url));
+        expect(requestedUrls).toHaveLength(7);
+        expect(requestedUrls.filter(url => url.startsWith('https://en.wikipedia.org/w/api.php'))).toHaveLength(4);
+        expect(requestedUrls.filter(url => url.startsWith('https://api.duckduckgo.com/'))).toHaveLength(3);
+        expect(requestedUrls).not.toContain('manifest.json');
+        expect(app.checkConnectionStatus).not.toHaveBeenCalled();
     });
 
     it('imports a JSON backup and links tracking status to the local canonical event', async () => {
