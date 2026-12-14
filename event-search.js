@@ -14,7 +14,7 @@
  * offline demos lives separately in getSampleEvents().
  */
 
-const U = (typeof module !== 'undefined' && module.exports)
+const EVENT_SEARCH_UTILS = (typeof module !== 'undefined' && module.exports)
     ? require('./utils.js')
     : (typeof window !== 'undefined' ? window : {});
 
@@ -151,13 +151,13 @@ class EventSearchEngine {
             timeout
         ).catch(() => ({}));
 
-        const today = U.startOfLocalDay(new Date());
+        const today = EVENT_SEARCH_UTILS.startOfLocalDay(new Date());
         const events = [];
         candidates.forEach(candidate => {
             const event = this.finalizeCandidate(candidate, claims, today);
             // Only surface upcoming events (stated past dates stay in the data,
             // never rolled forward).
-            if (event && U.parseDateLocal(event.date) >= today) {
+            if (event && EVENT_SEARCH_UTILS.parseDateLocal(event.date) >= today) {
                 events.push(event);
             }
         });
@@ -390,7 +390,7 @@ class EventSearchEngine {
         return {
             name: cleanName.slice(0, 200),
             text: cleanText.slice(0, 1200),
-            url: U.safeUrl(url),
+            url: EVENT_SEARCH_UTILS.safeUrl(url),
             foundVia,
             wikibaseId: wikibaseId || null
         };
@@ -401,14 +401,14 @@ class EventSearchEngine {
         const text = candidate.text;
         const claim = (candidate.wikibaseId && claims[candidate.wikibaseId]) || {};
 
-        let country = U.normalizeCountryName(claim.country || '') || this.detectCountry(text);
-        country = U.normalizeCountryName(country);
-        const city = U.normalizeCountryName(claim.location || '');
+        let country = EVENT_SEARCH_UTILS.normalizeCountryName(claim.country || '') || this.detectCountry(text);
+        country = EVENT_SEARCH_UTILS.normalizeCountryName(country);
+        const city = EVENT_SEARCH_UTILS.normalizeCountryName(claim.location || '');
 
         // Date: prefer structured Wikidata claims; fall back to text extraction.
-        let date = U.coerceDateString(claim.date || '');
+        let date = EVENT_SEARCH_UTILS.coerceDateString(claim.date || '');
         let dateEstimated = false;
-        if (!date || U.parseDateLocal(date) < today) {
+        if (!date || EVENT_SEARCH_UTILS.parseDateLocal(date) < today) {
             const extracted = this.extractDateFromText(text, today);
             if (extracted) {
                 date = extracted.date;
@@ -453,7 +453,7 @@ class EventSearchEngine {
      */
     extractDateFromText(text, today) {
         const source = String(text || '');
-        const now = today ? new Date(today) : U.startOfLocalDay(new Date());
+        const now = today ? new Date(today) : EVENT_SEARCH_UTILS.startOfLocalDay(new Date());
         const currentYear = now.getFullYear();
         const currentMonth = now.getMonth();
 
@@ -493,7 +493,7 @@ class EventSearchEngine {
             !Number.isInteger(year) || year < 1) return '';
         const date = new Date(year, month, day);
         if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day) return '';
-        return U.toISODate(date);
+        return EVENT_SEARCH_UTILS.toISODate(date);
     }
 
     /** Detect only explicit, affirmative support; bare mentions are not benefits. */
@@ -641,11 +641,11 @@ class EventSearchEngine {
  * marked source: 'sample' and rendered with a "Sample" badge in the UI.
  */
 function getSampleEvents() {
-    const today = U.startOfLocalDay(new Date());
+    const today = EVENT_SEARCH_UTILS.startOfLocalDay(new Date());
     const getDate = (daysFromNow) => {
         const date = new Date(today);
         date.setDate(date.getDate() + daysFromNow);
-        return U.toISODate(date);
+        return EVENT_SEARCH_UTILS.toISODate(date);
     };
     const yearOf = (daysFromNow) => {
         const date = new Date(today);
@@ -660,8 +660,8 @@ function getSampleEvents() {
         industry,
         benefits,
         organizer,
-        organizerUrl: U.safeUrl(website),
-        website: U.safeUrl(website),
+        organizerUrl: EVENT_SEARCH_UTILS.safeUrl(website),
+        website: EVENT_SEARCH_UTILS.safeUrl(website),
         registrationUrl: '',
         email: '',
         phone: '',

@@ -1,7 +1,7 @@
 // PWA - Hosted Buyer Event Finder v2.1
 // Designed by Santosh Phuyal
 
-const U = (typeof module !== 'undefined' && module.exports)
+const APP_UTILS = (typeof module !== 'undefined' && module.exports)
     ? require('./utils.js')
     : (typeof window !== 'undefined' ? window : {});
 
@@ -112,7 +112,7 @@ class HostedBuyerApp {
             const fallback = () => this.generateId();
             return parsed
                 .filter(item => item && typeof item === 'object')
-                .map(item => U.normalizeEvent(item, fallback()))
+                .map(item => APP_UTILS.normalizeEvent(item, fallback()))
                 .filter(item => item.name);
         } catch (error) {
             console.warn('Ignoring corrupt localStorage entry:', key, error);
@@ -145,7 +145,7 @@ class HostedBuyerApp {
         if (index === -1) return;
 
         const tracked = this.myEvents[index];
-        this.myEvents[index] = U.normalizeEvent({
+        this.myEvents[index] = APP_UTILS.normalizeEvent({
             ...event,
             status: tracked.status || 'interested',
             addedDate: tracked.addedDate || new Date().toISOString(),
@@ -158,7 +158,7 @@ class HostedBuyerApp {
      * @returns {'added'|'updated'|'skipped'}
      */
     upsertEvent(rawEvent) {
-        const event = U.normalizeEvent(rawEvent, this.generateId());
+        const event = APP_UTILS.normalizeEvent(rawEvent, this.generateId());
         if (!event.name) return 'skipped';
 
         const key = this.eventKey(event.name, event.country);
@@ -171,7 +171,7 @@ class HostedBuyerApp {
         // Keep the stored id/createdAt; refresh mutable fields when the search
         // returns better information (dates, links, deadlines).
         const existing = this.events[index];
-        this.events[index] = U.normalizeEvent({
+        this.events[index] = APP_UTILS.normalizeEvent({
             ...existing,
             date: event.date || existing.date,
             dateEstimated: event.dateEstimated || existing.dateEstimated,
@@ -262,11 +262,11 @@ class HostedBuyerApp {
 
     // Remove past events (and date-less ones)
     removePastEvents() {
-        const today = U.startOfLocalDay(new Date());
+        const today = APP_UTILS.startOfLocalDay(new Date());
 
         const beforeCount = this.events.length;
         this.events = this.events.filter(event => {
-            const eventDate = U.parseDateLocal(event.date);
+            const eventDate = APP_UTILS.parseDateLocal(event.date);
             return eventDate && eventDate >= today;
         });
 
@@ -415,11 +415,11 @@ class HostedBuyerApp {
     }
 
     updateSettingsUI() {
-        const today = U.startOfLocalDay(new Date());
+        const today = APP_UTILS.startOfLocalDay(new Date());
 
         const totalEvents = this.events.length;
         const upcomingEvents = this.events.filter(e => {
-            const d = U.parseDateLocal(e.date);
+            const d = APP_UTILS.parseDateLocal(e.date);
             return d && d >= today;
         }).length;
         const pastEvents = totalEvents - upcomingEvents;
@@ -445,10 +445,10 @@ class HostedBuyerApp {
 
         const southAsiaCountries = ['Nepal', 'Bangladesh', 'Sri Lanka', 'Pakistan', 'Bhutan', 'Maldives', 'Afghanistan'];
 
-        const today = U.startOfLocalDay(new Date());
+        const today = APP_UTILS.startOfLocalDay(new Date());
 
         this.events.forEach(event => {
-            const eventDate = U.parseDateLocal(event.date);
+            const eventDate = APP_UTILS.parseDateLocal(event.date);
             if (!eventDate || eventDate < today) return;
 
             counts.all++;
@@ -518,10 +518,10 @@ class HostedBuyerApp {
 
     // Filter and Sort Events
     getFilteredEvents() {
-        const today = U.startOfLocalDay(new Date());
+        const today = APP_UTILS.startOfLocalDay(new Date());
 
         let filtered = this.events.filter(event => {
-            const eventDate = U.parseDateLocal(event.date);
+            const eventDate = APP_UTILS.parseDateLocal(event.date);
             return eventDate && eventDate >= today;
         });
 
@@ -587,7 +587,7 @@ class HostedBuyerApp {
             futureDate.setMonth(futureDate.getMonth() + months);
 
             filtered = filtered.filter(event => {
-                const eventDate = U.parseDateLocal(event.date);
+                const eventDate = APP_UTILS.parseDateLocal(event.date);
                 return eventDate && eventDate <= futureDate;
             });
         }
@@ -596,9 +596,9 @@ class HostedBuyerApp {
         filtered.sort((a, b) => {
             switch (this.filters.sort) {
                 case 'date-asc':
-                    return U.parseDateLocal(a.date) - U.parseDateLocal(b.date);
+                    return APP_UTILS.parseDateLocal(a.date) - APP_UTILS.parseDateLocal(b.date);
                 case 'date-desc':
-                    return U.parseDateLocal(b.date) - U.parseDateLocal(a.date);
+                    return APP_UTILS.parseDateLocal(b.date) - APP_UTILS.parseDateLocal(a.date);
                 case 'priority': {
                     const aPriority = (a.benefits.hotel && a.benefits.airfare) ? 1 : 0;
                     const bPriority = (b.benefits.hotel && b.benefits.airfare) ? 1 : 0;
@@ -608,7 +608,7 @@ class HostedBuyerApp {
                     if (!a.deadline && !b.deadline) return 0;
                     if (!a.deadline) return 1;
                     if (!b.deadline) return -1;
-                    return U.parseDateLocal(a.deadline) - U.parseDateLocal(b.deadline);
+                    return APP_UTILS.parseDateLocal(a.deadline) - APP_UTILS.parseDateLocal(b.deadline);
                 case 'name':
                     return a.name.localeCompare(b.name);
                 default:
@@ -672,10 +672,10 @@ class HostedBuyerApp {
     createEventCard(event) {
         const isPremium = event.benefits.hotel && event.benefits.airfare;
         const isInterested = this.myEvents.some(e => e.id === event.id);
-        const today = U.startOfLocalDay(new Date());
-        const daysUntilEvent = U.daysUntil(event.date);
-        const esc = U.escapeHtml;
-        const url = U.safeUrl;
+        const today = APP_UTILS.startOfLocalDay(new Date());
+        const daysUntilEvent = APP_UTILS.daysUntil(event.date);
+        const esc = APP_UTILS.escapeHtml;
+        const url = APP_UTILS.safeUrl;
 
         const sourceBadge = event.source === 'sample'
             ? '<span class="badge bg-secondary ms-1">Sample</span>'
@@ -689,7 +689,7 @@ class HostedBuyerApp {
         let deadlineClass = '';
         let deadlineText = '';
         if (event.deadline) {
-            const daysToDeadline = U.daysUntil(event.deadline);
+            const daysToDeadline = APP_UTILS.daysUntil(event.deadline);
             if (daysToDeadline !== null && daysToDeadline <= 7 && daysToDeadline > 0) {
                 deadlineClass = 'urgent';
                 deadlineText = `⚠️ Only ${daysToDeadline} days to apply!`;
@@ -794,9 +794,9 @@ class HostedBuyerApp {
 
         const myEvent = this.myEvents.find(e => e.id === eventId);
         const status = myEvent ? myEvent.status : 'Not interested';
-        const esc = U.escapeHtml;
-        const url = U.safeUrl;
-        const mailto = U.safeMailto;
+        const esc = APP_UTILS.escapeHtml;
+        const url = APP_UTILS.safeUrl;
+        const mailto = APP_UTILS.safeMailto;
 
         document.getElementById('eventDetailsContent').innerHTML = `
             <div class="row">
@@ -905,7 +905,7 @@ class HostedBuyerApp {
             this.myEvents.splice(existingIndex, 1);
             this.showToast('Removed from interested events', 'info');
         } else {
-            this.myEvents.push(U.normalizeEvent({
+            this.myEvents.push(APP_UTILS.normalizeEvent({
                 ...event,
                 status: 'interested',
                 addedDate: new Date().toISOString()
@@ -925,24 +925,24 @@ class HostedBuyerApp {
         const timeFilterEl = document.getElementById('myEventsTimeFilter');
         const timeFilter = timeFilterEl ? timeFilterEl.value : 'all';
 
-        const today = U.startOfLocalDay(new Date());
+        const today = APP_UTILS.startOfLocalDay(new Date());
 
         let filtered = this.myEvents.slice();
         if (timeFilter === 'upcoming') {
             filtered = filtered.filter(e => {
-                const d = U.parseDateLocal(e.date);
+                const d = APP_UTILS.parseDateLocal(e.date);
                 return d && d >= today;
             });
         } else if (timeFilter === 'past') {
             filtered = filtered.filter(e => {
-                const d = U.parseDateLocal(e.date);
+                const d = APP_UTILS.parseDateLocal(e.date);
                 return !d || d < today;
             });
         }
 
         filtered.sort((a, b) => {
-            const da = U.parseDateLocal(a.date);
-            const db = U.parseDateLocal(b.date);
+            const da = APP_UTILS.parseDateLocal(a.date);
+            const db = APP_UTILS.parseDateLocal(b.date);
             return (da ? da.getTime() : 0) - (db ? db.getTime() : 0);
         });
 
@@ -961,10 +961,10 @@ class HostedBuyerApp {
             return;
         }
 
-        const esc = U.escapeHtml;
+        const esc = APP_UTILS.escapeHtml;
 
         container.innerHTML = filtered.map(event => {
-            const eventDate = U.parseDateLocal(event.date);
+            const eventDate = APP_UTILS.parseDateLocal(event.date);
             const isPast = !eventDate || eventDate < today;
             return `
             <div class="my-event-item status-${esc(event.status)} ${isPast ? 'past-event' : ''}">
@@ -1044,14 +1044,14 @@ class HostedBuyerApp {
 
     // CRUD Operations
     saveEvent() {
-        const id = U.sanitizeId(document.getElementById('eventId').value);
+        const id = APP_UTILS.sanitizeId(document.getElementById('eventId').value);
         const value = (elementId) => document.getElementById(elementId).value.trim();
 
         const name = value('eventName');
         const country = value('eventCountry');
         const city = value('eventCity');
-        const date = U.coerceDateString(value('eventDate'));
-        const deadline = U.coerceDateString(value('eventDeadline'));
+        const date = APP_UTILS.coerceDateString(value('eventDate'));
+        const deadline = APP_UTILS.coerceDateString(value('eventDeadline'));
 
         if (!name || !country || !city || !date) {
             this.showToast('Please fill in the event name, country, city and a valid date.', 'warning');
@@ -1059,7 +1059,7 @@ class HostedBuyerApp {
         }
 
         const existing = id ? this.events.find(e => e.id === id) : null;
-        const eventData = U.normalizeEvent({
+        const eventData = APP_UTILS.normalizeEvent({
             id: existing ? existing.id : '',
             name,
             country,
@@ -1150,10 +1150,10 @@ class HostedBuyerApp {
         const container = document.getElementById('insightsContainer');
         const recsContainer = document.getElementById('recommendationsContainer');
 
-        const today = U.startOfLocalDay(new Date());
+        const today = APP_UTILS.startOfLocalDay(new Date());
 
         const upcomingEvents = this.events.filter(e => {
-            const d = U.parseDateLocal(e.date);
+            const d = APP_UTILS.parseDateLocal(e.date);
             return d && d >= today;
         });
         const totalEvents = upcomingEvents.length;
@@ -1161,7 +1161,7 @@ class HostedBuyerApp {
         const indiaEvents = upcomingEvents.filter(e => e.country === 'India').length;
 
         const countries = [...new Set(upcomingEvents.map(e => e.country).filter(Boolean))];
-        const esc = U.escapeHtml;
+        const esc = APP_UTILS.escapeHtml;
 
         const topCountry = this.getTopCountry();
 
@@ -1227,10 +1227,10 @@ class HostedBuyerApp {
     }
 
     getTopCountry() {
-        const today = U.startOfLocalDay(new Date());
+        const today = APP_UTILS.startOfLocalDay(new Date());
 
         const upcomingEvents = this.events.filter(e => {
-            const d = U.parseDateLocal(e.date);
+            const d = APP_UTILS.parseDateLocal(e.date);
             return d && d >= today;
         });
         const countryCount = {};
@@ -1249,16 +1249,16 @@ class HostedBuyerApp {
     }
 
     getAvgEventsPerMonth() {
-        const today = U.startOfLocalDay(new Date());
+        const today = APP_UTILS.startOfLocalDay(new Date());
 
         const upcomingEvents = this.events.filter(e => {
-            const d = U.parseDateLocal(e.date);
+            const d = APP_UTILS.parseDateLocal(e.date);
             return d && d >= today;
         });
 
         if (upcomingEvents.length === 0) return 0;
 
-        const dates = upcomingEvents.map(e => U.parseDateLocal(e.date)).filter(Boolean);
+        const dates = upcomingEvents.map(e => APP_UTILS.parseDateLocal(e.date)).filter(Boolean);
         if (dates.length === 0) return 0;
         const maxDate = new Date(Math.max(...dates.map(d => d.getTime())));
 
@@ -1270,10 +1270,10 @@ class HostedBuyerApp {
 
     getRecommendations() {
         const recs = [];
-        const today = U.startOfLocalDay(new Date());
+        const today = APP_UTILS.startOfLocalDay(new Date());
 
         const upcomingEvents = this.events.filter(e => {
-            const d = U.parseDateLocal(e.date);
+            const d = APP_UTILS.parseDateLocal(e.date);
             return d && d >= today;
         });
 
@@ -1291,7 +1291,7 @@ class HostedBuyerApp {
 
         const urgentEvents = upcomingEvents.filter(e => {
             if (!e.deadline) return false;
-            const daysUntil = U.daysUntil(e.deadline);
+            const daysUntil = APP_UTILS.daysUntil(e.deadline);
             return daysUntil !== null && daysUntil > 0 && daysUntil <= 30;
         });
 
@@ -1337,16 +1337,16 @@ class HostedBuyerApp {
         const ctx = document.getElementById('trendsChart');
         if (!ctx || typeof Chart === 'undefined') return;
 
-        const today = U.startOfLocalDay(new Date());
+        const today = APP_UTILS.startOfLocalDay(new Date());
 
         const upcomingEvents = this.events.filter(e => {
-            const d = U.parseDateLocal(e.date);
+            const d = APP_UTILS.parseDateLocal(e.date);
             return d && d >= today;
         });
 
         const monthCounts = {};
         upcomingEvents.forEach(event => {
-            const date = U.parseDateLocal(event.date);
+            const date = APP_UTILS.parseDateLocal(event.date);
             const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
             monthCounts[key] = (monthCounts[key] || 0) + 1;
         });
@@ -1465,7 +1465,7 @@ class HostedBuyerApp {
     mergeImportedMyEvents(items) {
         let skipped = 0;
         items.forEach(item => {
-            const imported = U.normalizeEvent(item, this.generateId());
+            const imported = APP_UTILS.normalizeEvent(item, this.generateId());
             if (!imported.name) { skipped++; return; }
 
             const key = this.eventKey(imported.name, imported.country);
@@ -1477,7 +1477,7 @@ class HostedBuyerApp {
             );
             const existing = index >= 0 ? this.myEvents[index] : null;
             const base = canonical || imported;
-            const tracked = U.normalizeEvent({
+            const tracked = APP_UTILS.normalizeEvent({
                 ...base,
                 status: imported.status || (existing && existing.status) || 'interested',
                 addedDate: (existing && existing.addedDate) || imported.addedDate || new Date().toISOString(),
@@ -1551,8 +1551,8 @@ class HostedBuyerApp {
                 name: row['Event Name'],
                 country: row['Country'],
                 city: row['City'],
-                date: U.coerceExcelDateString(row['Date'], date1904),
-                deadline: U.coerceExcelDateString(row['Deadline'], date1904),
+                date: APP_UTILS.coerceExcelDateString(row['Date'], date1904),
+                deadline: APP_UTILS.coerceExcelDateString(row['Deadline'], date1904),
                 industry: row['Industry'] || '',
                 organizer: row['Organizer'] || '',
                 benefits: {
@@ -1572,14 +1572,14 @@ class HostedBuyerApp {
 
             const event = this.events.find(item =>
                 this.eventKey(item.name, item.country) ===
-                this.eventKey(row['Event Name'], U.normalizeCountryName(row['Country'])));
+                this.eventKey(row['Event Name'], APP_UTILS.normalizeCountryName(row['Country'])));
             if (!event) return;
 
             const trackedIndex = this.myEvents.findIndex(item => item.id === event.id);
             const status = String(row['Status'] || '').trim().toLowerCase();
             if (validStatuses.has(status)) {
                 const existing = trackedIndex >= 0 ? this.myEvents[trackedIndex] : null;
-                const trackedEvent = U.normalizeEvent({
+                const trackedEvent = APP_UTILS.normalizeEvent({
                     ...event,
                     status,
                     addedDate: existing ? existing.addedDate : new Date().toISOString()
@@ -1736,7 +1736,7 @@ class HostedBuyerApp {
     }
 
     formatDate(dateString) {
-        return U.formatDateLocal(dateString);
+        return APP_UTILS.formatDateLocal(dateString);
     }
 
     formatDateTime(dateString) {
@@ -1775,7 +1775,7 @@ class HostedBuyerApp {
         toast.innerHTML = `
             <div class="d-flex align-items-center">
                 <i class="bi bi-${type === 'success' ? 'check-circle' : type === 'danger' ? 'x-circle' : 'info-circle'} me-2"></i>
-                <div>${U.escapeHtml(message)}</div>
+                <div>${APP_UTILS.escapeHtml(message)}</div>
             </div>
         `;
 

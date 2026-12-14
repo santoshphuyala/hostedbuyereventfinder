@@ -4,7 +4,7 @@
  * Designed by Santosh Phuyal
  */
 
-const U = (typeof module !== 'undefined' && module.exports)
+const SAVED_UTILS = (typeof module !== 'undefined' && module.exports)
     ? require('./utils.js')
     : (typeof window !== 'undefined' ? window : {});
 
@@ -41,10 +41,10 @@ class SavedRecordsManager {
     }
 
     normalizeRecord(raw) {
-        const record = U.normalizeEvent(raw, this.generateId());
+        const record = SAVED_UTILS.normalizeEvent(raw, this.generateId());
         return {
             ...record,
-            id: U.sanitizeId(record.id) || this.generateId(),
+            id: SAVED_UTILS.sanitizeId(record.id) || this.generateId(),
             organizer: record.organizer || 'N/A',
             savedAt: raw && raw.savedAt ? String(raw.savedAt) : new Date().toISOString(),
             notes: raw && raw.notes !== undefined ? String(raw.notes).slice(0, 4000) : ''
@@ -204,8 +204,8 @@ class SavedRecordsManager {
         const tbody = container.querySelector('tbody');
         if (!tbody) return;
 
-        const esc = U.escapeHtml;
-        const url = U.safeUrl;
+        const esc = SAVED_UTILS.escapeHtml;
+        const url = SAVED_UTILS.safeUrl;
 
         if (this.savedRecords.length === 0) {
             tbody.innerHTML = `
@@ -221,11 +221,11 @@ class SavedRecordsManager {
             return;
         }
 
-        const today = U.startOfLocalDay(new Date());
+        const today = SAVED_UTILS.startOfLocalDay(new Date());
 
         tbody.innerHTML = this.savedRecords.map((record, index) => {
-            const daysUntilEvent = U.daysUntil(record.date);
-            const daysUntilDeadline = record.deadline ? U.daysUntil(record.deadline) : null;
+            const daysUntilEvent = SAVED_UTILS.daysUntil(record.date);
+            const daysUntilDeadline = record.deadline ? SAVED_UTILS.daysUntil(record.deadline) : null;
             const isPast = daysUntilEvent === null || daysUntilEvent < 0;
 
             // Determine deadline urgency
@@ -329,12 +329,12 @@ class SavedRecordsManager {
 
         const urgent = this.savedRecords.filter(r => {
             if (!r.deadline) return false;
-            const days = U.daysUntil(r.deadline);
+            const days = SAVED_UTILS.daysUntil(r.deadline);
             return days !== null && days >= 0 && days <= 7;
         }).length;
 
         const upcoming = this.savedRecords.filter(r => {
-            const days = U.daysUntil(r.date);
+            const days = SAVED_UTILS.daysUntil(r.date);
             return days !== null && days >= 0 && days <= 30;
         }).length;
 
@@ -349,8 +349,8 @@ class SavedRecordsManager {
         const record = this.savedRecords.find(r => r.id === id);
         if (!record) return;
 
-        const esc = U.escapeHtml;
-        const url = U.safeUrl;
+        const esc = SAVED_UTILS.escapeHtml;
+        const url = SAVED_UTILS.safeUrl;
 
         const modal = new bootstrap.Modal(document.getElementById('savedRecordDetailsModal'));
         document.getElementById('savedRecordDetailsContent').innerHTML = `
@@ -428,12 +428,12 @@ class SavedRecordsManager {
                 case 'name':
                     return a.name.localeCompare(b.name);
                 case 'date':
-                    return (U.parseDateLocal(a.date)?.getTime() || 0) - (U.parseDateLocal(b.date)?.getTime() || 0);
+                    return (SAVED_UTILS.parseDateLocal(a.date)?.getTime() || 0) - (SAVED_UTILS.parseDateLocal(b.date)?.getTime() || 0);
                 case 'deadline':
                     if (!a.deadline && !b.deadline) return 0;
                     if (!a.deadline) return 1;
                     if (!b.deadline) return -1;
-                    return (U.parseDateLocal(a.deadline)?.getTime() || 0) - (U.parseDateLocal(b.deadline)?.getTime() || 0);
+                    return (SAVED_UTILS.parseDateLocal(a.deadline)?.getTime() || 0) - (SAVED_UTILS.parseDateLocal(b.deadline)?.getTime() || 0);
                 case 'organizer':
                     return String(a.organizer).localeCompare(String(b.organizer));
                 default:
@@ -492,8 +492,8 @@ class SavedRecordsManager {
         ];
 
         this.savedRecords.forEach((record, index) => {
-            const daysUntilEvent = U.daysUntil(record.date);
-            const daysUntilDeadline = record.deadline ? U.daysUntil(record.deadline) : 'N/A';
+            const daysUntilEvent = SAVED_UTILS.daysUntil(record.date);
+            const daysUntilDeadline = record.deadline ? SAVED_UTILS.daysUntil(record.deadline) : 'N/A';
 
             ws_data.push([
                 index + 1,
@@ -596,9 +596,9 @@ class SavedRecordsManager {
             city: row['City'],
             organizer: row['Organizer'],
             industry: row['Industry'] !== 'N/A' ? row['Industry'] : '',
-            date: U.coerceExcelDateString(row['Event Date'], date1904),
+            date: SAVED_UTILS.coerceExcelDateString(row['Event Date'], date1904),
             deadline: row['Registration Deadline'] !== 'N/A'
-                ? U.coerceExcelDateString(row['Registration Deadline'], date1904)
+                ? SAVED_UTILS.coerceExcelDateString(row['Registration Deadline'], date1904)
                 : '',
             benefits: {
                 hotel: row['Hotel'] === 'Yes',
@@ -704,7 +704,7 @@ class SavedRecordsManager {
 
         // Validate required fields
         if (!customEvent.name || !customEvent.country || !customEvent.city ||
-            !U.isValidDateString(U.coerceDateString(customEvent.date))) {
+            !SAVED_UTILS.isValidDateString(SAVED_UTILS.coerceDateString(customEvent.date))) {
             this.showToast('Please fill all required fields (including a valid date)', 'warning');
             return;
         }
@@ -747,7 +747,7 @@ class SavedRecordsManager {
     }
 
     formatDate(dateString) {
-        return U.formatDateLocal(dateString);
+        return SAVED_UTILS.formatDateLocal(dateString);
     }
 
     formatDateTime(dateString) {
