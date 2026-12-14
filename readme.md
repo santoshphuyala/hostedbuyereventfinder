@@ -6,6 +6,7 @@ A Progressive Web App to discover and track hosted buyer events worldwide, desig
 
 ### 🔍 Discover Events (real online search)
 - **Live search across online sources** — Wikipedia/Wikidata and DuckDuckGo discover real trade fairs and hosted buyer programmes, with links to the real event pages
+- Automatically searches online whenever the app opens; the most recent fetch time and result/status are saved locally and shown on Discover
 - Structured enrichment (country, city, dates) from Wikidata claims; dates found only in free text are estimated and clearly labelled *"Date estimated"*
 - Search by name, country, or city; filters for benefits, industry and date range
 - Regional tabs (India / China / South Asia / Rest of World) with live counts
@@ -43,10 +44,9 @@ npm run serve
 Open `http://localhost:8000` — **`index.html` is the entry point**.
 
 For full functionality, serve the app over HTTP or HTTPS. Opening `index.html`
-directly with `file://` is not supported for online search: browsers commonly
-block the app's same-origin connectivity check and service workers require a
-secure origin. Use the local server above for search, installation, and offline
-caching; do not rely on browser-specific `file://` storage behavior.
+directly with `file://` is not supported: service workers require a secure
+origin and browser storage behavior on `file://` is inconsistent. Use the local
+server above for online search, installation, and offline caching.
 
 ## Hosting
 

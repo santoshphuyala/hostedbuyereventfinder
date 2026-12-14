@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import HostedBuyerApp from '../app.js';
+import EventSearchEngine from '../event-search.js';
 import SavedRecordsManager from '../saved.js';
 import FeaturesManager from '../features.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,9 +11,9 @@ const pageHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 describe('browser DOM flows', () => {
     let dom;
 
-    const mountPage = () => {
+    const mountPage = (url = 'https://example.test/') => {
         dom = new JSDOM(pageHtml, {
-            url: 'https://example.test/',
+            url,
             // Enable the page's inline button handlers; external scripts are not loaded.
             runScripts: 'dangerously'
         });
@@ -33,6 +34,19 @@ describe('browser DOM flows', () => {
         dom = null;
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
+    });
+
+    it('shows the persisted last online fetch record when Discover opens', () => {
+        const document = mountPage();
+        localStorage.setItem('lastOnlineFetchAt', '2026-12-01T12:00:00.000Z');
+        localStorage.setItem('lastOnlineFetchStatus', 'Previous search: 2 events found');
+
+        const app = new HostedBuyerApp();
+        app.loadFromStorage();
+
+        expect(document.getElementById('lastOnlineFetchAt').textContent).not.toBe('Never');
+        expect(document.getElementById('lastOnlineFetchStatus').textContent)
+            .toBe('Previous search: 2 events found');
     });
 
     it('opens details for a tracked past event from the My Events card', () => {
@@ -70,7 +84,9 @@ describe('browser DOM flows', () => {
     it('clears all stores and search preferences through the Settings button', () => {
         const document = mountPage();
         const storage = dom.window.localStorage;
-        storage.setItem('autoRefresh', 'false');
+        storage.setItem('autoRefresh', 'false'); // legacy key from older app versions
+        storage.setItem('lastOnlineFetchAt', '2026-12-01T12:00:00.000Z');
+        storage.setItem('lastOnlineFetchStatus', 'Previous search: 2 events found');
         storage.setItem('searchMultipleSources', 'false');
         storage.setItem('searchTimeout', '90');
         storage.setItem('hostedBuyerEvents', '[{}]');
@@ -128,6 +144,7 @@ describe('browser DOM flows', () => {
         });
         [
             'hostedBuyerEvents', 'myEvents', 'lastUpdated',
+            'lastOnlineFetchAt', 'lastOnlineFetchStatus',
             'savedRecords', 'customEvents', 'savedRecordsLastUpdate',
             'featuresData', 'userPreferences', 'hb-notified-deadline-event_1-7'
         ].forEach(key => expect(storage.getItem(key)).toBeNull());
@@ -138,8 +155,11 @@ describe('browser DOM flows', () => {
         expect(document.getElementById('ind-trade').checked).toBe(false);
         expect(document.getElementById('reg-uae').checked).toBe(false);
         expect(document.getElementById('userPassportCountry').value).toBe('India');
-        expect(document.getElementById('autoRefresh').checked).toBe(true);
+        expect(document.getElementById('autoRefresh')).toBeNull();
         expect(document.getElementById('searchMultipleSources').checked).toBe(true);
+        expect(document.getElementById('lastOnlineFetchAt').textContent).toBe('Never');
+        expect(document.getElementById('lastOnlineFetchStatus').textContent)
+            .toBe('No online search has been attempted yet');
         expect(document.getElementById('lastUpdated').textContent).toBe('Never');
     });
 
@@ -155,9 +175,6 @@ describe('browser DOM flows', () => {
         app.showToast = vi.fn();
         app.setupEventListeners();
 
-        const autoRefresh = document.getElementById('autoRefresh');
-        autoRefresh.checked = false;
-        autoRefresh.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
         const multipleSources = document.getElementById('searchMultipleSources');
         multipleSources.checked = false;
         multipleSources.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
@@ -166,12 +183,66 @@ describe('browser DOM flows', () => {
 
         await app.refreshOnlineEvents();
 
-        expect(localStorage.getItem('autoRefresh')).toBe('false');
-        expect(app.shouldAutoRefreshOnLaunch()).toBe(false);
         expect(localStorage.getItem('searchMultipleSources')).toBe('false');
         expect(searchEngine.searchEvents).toHaveBeenCalledWith({
             region: 'all', timeout: 45000, multipleSources: false
         });
+    });
+
+    it('surfaces online-source failures and restores the Search Online controls', async () => {
+        const document = mountPage();
+        const app = new HostedBuyerApp();
+        const message = 'Wikipedia search failed (network/CORS request blocked). Check your connection or try again later.';
+        app.searchEngine = { searchEvents: vi.fn().mockRejectedValue(new Error(message)) };
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        app.checkConnectionStatus = vi.fn().mockResolvedValue(false);
+        app.showToast = vi.fn();
+
+        await app.refreshOnlineEvents();
+
+        expect(document.getElementById('onlineEventCount').textContent).toBe(message);
+        expect(document.getElementById('lastOnlineFetchAt').textContent).not.toBe('Never');
+        expect(document.getElementById('lastOnlineFetchStatus').textContent).toBe(`Failed: ${message}`);
+        expect(localStorage.getItem('lastOnlineFetchAt')).toBeTruthy();
+        expect(localStorage.getItem('lastOnlineFetchStatus')).toBe(`Failed: ${message}`);
+        expect(app.searchEngine.searchEvents).toHaveBeenCalledOnce();
+        expect(app.showToast).toHaveBeenCalledWith(message, 'warning');
+        expect(app.checkConnectionStatus).not.toHaveBeenCalled();
+        expect(document.getElementById('refreshOnlineBtn').disabled).toBe(false);
+        expect(document.getElementById('refreshText').textContent).toBe('Search Online');
+        expect(document.getElementById('loadingIndicator').classList.contains('d-none')).toBe(true);
+    });
+
+    it('starts absolute online-source requests from the Search Online button on a project path', async () => {
+        const document = mountPage('https://example.test/hostedbuyereventfinder/#');
+        const fetchMock = vi.fn(async url => ({
+            ok: true,
+            json: async () => String(url).startsWith('https://api.duckduckgo.com/')
+                ? { Heading: '', RelatedTopics: [], meta: { id: 'just_another_test', production_state: 'offline' } }
+                : { query: { pages: [] } }
+        }));
+        vi.stubGlobal('fetch', fetchMock);
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        const app = new HostedBuyerApp();
+        app.searchEngine = new EventSearchEngine();
+        app.checkConnectionStatus = vi.fn().mockResolvedValue(false);
+        app.showToast = vi.fn();
+        app.setupEventListeners();
+
+        document.getElementById('refreshOnlineBtn').click();
+
+        await vi.waitFor(() => {
+            expect(document.getElementById('onlineEventCount').textContent)
+                .toContain('DuckDuckGo search failed');
+        });
+
+        const requestedUrls = fetchMock.mock.calls.map(([url]) => String(url));
+        expect(requestedUrls).toHaveLength(7);
+        expect(requestedUrls.filter(url => url.startsWith('https://en.wikipedia.org/w/api.php'))).toHaveLength(4);
+        expect(requestedUrls.filter(url => url.startsWith('https://api.duckduckgo.com/'))).toHaveLength(3);
+        expect(requestedUrls).not.toContain('manifest.json');
+        expect(app.checkConnectionStatus).not.toHaveBeenCalled();
     });
 
     it('imports a JSON backup and links tracking status to the local canonical event', async () => {

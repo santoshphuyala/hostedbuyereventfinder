@@ -13,6 +13,8 @@ describe('service-worker cache lifecycle', () => {
             'hosted-buyer-v2',
             'hosted-buyer-v3',
             'hosted-buyer-v4',
+            'hosted-buyer-v5',
+            'hosted-buyer-v6',
             'another-app-cache',
             'workbox-precache-v1'
         ];
@@ -31,8 +33,8 @@ describe('service-worker cache lifecycle', () => {
         handlers.activate({ waitUntil: promise => { activation = promise; } });
         await activation;
 
-        expect(deleted).toEqual(['hosted-buyer-v1', 'hosted-buyer-v2', 'hosted-buyer-v3']);
-        expect(caches.delete).toHaveBeenCalledTimes(3);
+        expect(deleted).toEqual(['hosted-buyer-v1', 'hosted-buyer-v2', 'hosted-buyer-v3', 'hosted-buyer-v4', 'hosted-buyer-v5']);
+        expect(caches.delete).toHaveBeenCalledTimes(5);
         expect(self.clients.claim).toHaveBeenCalledOnce();
     });
 });

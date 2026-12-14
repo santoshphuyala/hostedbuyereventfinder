@@ -106,7 +106,7 @@ class EventSearchEngine {
     /**
      * Search online for hosted buyer events.
      * @returns {Promise<Array>} normalized event objects with real links.
-     * @throws when offline or when every online source fails.
+     * @throws when sources fail and no verifiable upcoming result can be returned.
      */
     async searchEvents(options = {}) {
         const {
@@ -115,11 +115,9 @@ class EventSearchEngine {
             multipleSources = true
         } = options;
 
-        const isOnline = await this.checkConnection();
-        if (!isOnline) {
-            throw new Error('No internet connection available');
-        }
-
+        // Do not make a same-origin manifest probe a prerequisite for cross-origin
+        // API requests. That asset can fail independently of the search APIs;
+        // actual source requests below are the authoritative connectivity check.
         const queries = this.buildQueries(region);
         const sourceRequests = [this.searchWikipedia(queries, timeout)];
         if (multipleSources) sourceRequests.push(this.searchDuckDuckGo(queries, timeout));
@@ -131,9 +129,18 @@ class EventSearchEngine {
             if (r.status === 'fulfilled') candidates = candidates.concat(r.value);
         });
 
+        const failureMessages = failures.map(result =>
+            result.reason && result.reason.message
+                ? result.reason.message
+                : 'An online search source could not be reached.'
+        );
+
         if (candidates.length === 0) {
-            if (failures.length === results.length) {
-                throw new Error('All online sources failed. Please try again later.');
+            if (failureMessages.length > 0) {
+                const otherSourceNote = failures.length < results.length
+                    ? ' The other online source returned no matching event candidates.'
+                    : '';
+                throw new Error(failureMessages.join(' ') + otherSourceNote);
             }
             return [];
         }
@@ -155,7 +162,12 @@ class EventSearchEngine {
             }
         });
 
-        return this.filterEventsByRegion(this.deduplicateEvents(events), region).slice(0, 60);
+        const filteredEvents = this.filterEventsByRegion(this.deduplicateEvents(events), region).slice(0, 60);
+        if (filteredEvents.length === 0 && failureMessages.length > 0) {
+            throw new Error(failureMessages.join(' ') +
+                ' The available source returned no upcoming events with verifiable dates.');
+        }
+        return filteredEvents;
     }
 
     buildQueries(region) {
@@ -178,6 +190,32 @@ class EventSearchEngine {
         }
     }
 
+    /** Turn low-level fetch failures into concise, actionable source errors. */
+    formatRequestFailure(error) {
+        if (error && error.name === 'AbortError') return 'request timed out';
+        const message = String(error && error.message || '');
+        const status = message.match(/\bHTTP\s+(\d{3})\b/i);
+        if (status) return `HTTP ${status[1]}`;
+        if (error && error.name === 'SyntaxError') return 'the API returned invalid JSON';
+        if ((error && error.name === 'TypeError') || /failed to fetch|network|cors/i.test(message)) {
+            return 'network/CORS request blocked';
+        }
+        return message ? message.slice(0, 120) : 'unknown request error';
+    }
+
+    /** Create a helpful source error from failed or unsuccessful requests. */
+    createSourceFailure(source, settled) {
+        const requestErrors = settled
+            .filter(result => result.status === 'rejected')
+            .map(result => this.formatRequestFailure(result.reason));
+        const apiErrors = settled
+            .filter(result => result.status === 'fulfilled' && result.value && result.value.error)
+            .map(result => `API ${String(result.value.error.code || 'error').slice(0, 80)}`);
+        const details = [...new Set(requestErrors.concat(apiErrors))];
+        const reason = details.length ? details.join('; ') : 'no response';
+        return new Error(`${source} search failed (${reason}). Check your connection or try again later.`);
+    }
+
     /** Source 1: Wikipedia full-text search with intros and page metadata. */
     async searchWikipedia(queries, timeout) {
         const limit = Math.max(5, Math.floor(15 / queries.length) + 5);
@@ -190,11 +228,17 @@ class EventSearchEngine {
             return this.fetchJson(url, timeout);
         }));
 
+        const usableResponses = settled.filter(result =>
+            result.status === 'fulfilled' && !(result.value && result.value.error)
+        );
+        if (settled.length > 0 && usableResponses.length === 0) {
+            throw this.createSourceFailure('Wikipedia', settled);
+        }
+
         const candidates = [];
         const seenTitles = new Set();
-        settled.forEach(result => {
-            if (result.status !== 'fulfilled') return;
-            const pages = (result.value.query && result.value.query.pages) || [];
+        usableResponses.forEach(result => {
+            const pages = (result.value && result.value.query && result.value.query.pages) || [];
             pages.forEach(page => {
                 if (!page || !page.title || seenTitles.has(page.title)) return;
                 seenTitles.add(page.title);
@@ -202,6 +246,9 @@ class EventSearchEngine {
                 if (candidate) candidates.push(candidate);
             });
         });
+        if (candidates.length === 0 && settled.some(result => result.status === 'rejected')) {
+            throw this.createSourceFailure('Wikipedia', settled);
+        }
         return candidates;
     }
 
@@ -213,6 +260,17 @@ class EventSearchEngine {
                 timeout
             )
         ));
+
+        if (settled.length > 0 && settled.every(result => result.status === 'rejected')) {
+            throw this.createSourceFailure('DuckDuckGo', settled);
+        }
+        const replies = settled.filter(result => result.status === 'fulfilled');
+        if (replies.length > 0 && replies.every(result => {
+            const meta = result.value && result.value.meta;
+            return meta && meta.id === 'just_another_test' && meta.production_state === 'offline';
+        })) {
+            throw new Error('DuckDuckGo search failed (the Instant Answer API returned its offline test response).');
+        }
 
         const candidates = [];
         settled.forEach(result => {
@@ -231,6 +289,9 @@ class EventSearchEngine {
                 }
             });
         });
+        if (candidates.length === 0 && settled.some(result => result.status === 'rejected')) {
+            throw this.createSourceFailure('DuckDuckGo', settled);
+        }
         return candidates;
     }
 
